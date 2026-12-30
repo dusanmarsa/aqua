@@ -113,8 +113,8 @@ function NewTank({ s }: P) {
 }
 
 function Cover({ s }: P) {
-  const text = s.loading.value, err = s.failed.value, [slow, setSlow] = useState(false);
+  const text = s.loading.value, bar = s.progress.value, err = s.failed.value, [slow, setSlow] = useState(false);
   useEffect(() => { setSlow(false); if (text === null) return; const t = setTimeout(() => setSlow(true), 5000); return () => clearTimeout(t); }, [text === null]);
   return <div class={`cover ${text === null && !err ? 'gone' : ''}`} role={err ? 'alert' : 'status'}><div><svg viewBox="0 0 96 48" aria-hidden="true"><path d="M14 24c14-19 39-20 54-4l14-12v32L68 28C53 44 28 43 14 24z" /><circle cx="29" cy="21" r="2.4" /></svg>
-    {err ? <><h1>Aqua could not start</h1><p>{err}</p><p>Aqua needs a browser with WebGPU or WebGL 2 and hardware acceleration switched on.</p><button type="button" class="button primary" onClick={() => { location.search = '?fresh'; }}>Start with a fresh aquarium</button></> : <><h1>Aqua</h1><p>{text ?? ''}</p><p class={`slow ${slow ? 'on' : ''}`}>The first start takes longer while the graphics card prepares its shaders.</p></>}</div></div>;
+    {err ? <><h1>Aqua could not start</h1><p>{err}</p><p>Aqua needs a browser with WebGPU or WebGL 2 and hardware acceleration switched on.</p><button type="button" class="button primary" onClick={() => { location.search = '?fresh'; }}>Start with a fresh aquarium</button></> : <><h1>Aqua</h1><p class="step">{text ?? ''}</p><div class="track" role="progressbar" aria-label="Loading" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(bar.at * 100)}><i style={{ transform: `scaleX(${bar.at})`, '--ms': `${bar.ms}ms` }} /></div><p class={`slow ${slow ? 'on' : ''}`}>The first start takes longer while the graphics card prepares its shaders.</p></>}</div></div>;
 }
