@@ -2,6 +2,10 @@
 
 A living 3D aquarium in the browser. Build a tank, stock it, look after the water, or just watch.
 
+**[Open the live demo](https://dusanmarsa.github.io/aqua/)**
+
+[![A planted aquarium with small fish swimming among driftwood, rocks and tall plants](docs/screenshot.jpg)](https://dusanmarsa.github.io/aqua/)
+
 ## Run it
 
 ```sh
@@ -11,6 +15,8 @@ npm run dev        # http://localhost:5173
 
 For a production build, run `npm run build` and then `npm run preview`. The files in `dist/` can be
 hosted on any static web server. There is no backend.
+
+Every push to `main` builds the app and publishes it to GitHub Pages (`.github/workflows/pages.yml`).
 
 The first start on a computer can take up to about half a minute while the browser compiles the
 shaders. Later starts take a few seconds.
