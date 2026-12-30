@@ -1,0 +1,29 @@
+{
+  "name": "aqua",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "build:sim": "node scripts/build-sim.mjs",
+    "test:sim": "cd sim && blood test",
+    "test:ui": "node scripts/e2e.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/hanken-grotesk": "^6.0.1",
+    "@preact/signals": "^2.12.0",
+    "lucide-preact": "^1.96.0",
+    "preact": "^11.3.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "@types/three": "^0.188.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

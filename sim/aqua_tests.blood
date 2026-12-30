@@ -1,0 +1,298 @@
+namespace aqua
+
+/// A 180 litre tank: 100 x 40 x 48 cm, warm, soft, filtered and lit from 9 to 19.
+priv fn world() -> Vec<f64> {
+    let w: Vec<f64> = Vec.filled<f64>(W_STRIDE, 0.0)
+    let set: [(u64, f64); 36] = [
+        (W_VOL, 180.0), (W_TEMP, 25.0), (W_TSET, 25.0), (W_TROOM, 21.0), (W_O2, 8.0), (W_CO2, 3.0),
+        (W_KH, 4.0), (W_GH, 7.0), (W_LIGHT, 0.7), (W_DAWN, 9.0), (W_DUSK, 19.0), (W_AUTOLIGHT, 1.0),
+        (W_HOUR, 10.0), (W_FILTER, 0.6), (W_AOB, 1.2), (W_NOB, 1.2), (W_LEVEL, 1.0), (W_TX, 5.0),
+        (W_TY, 4.5), (W_TZ, 2.0), (W_GNX, 20.0), (W_GNY, 10.0), (W_GNZ, 8.0), (W_GCELL, 0.5),
+        (W_HNX, 16.0), (W_HNZ, 8.0), (W_FLOWX, 4.0), (W_RNG, 12345.0), (W_NEXTID, 1.0), (W_NO3, 8.0),
+        (W_PO4, 0.4), (W_FE, 0.1), (W_WCTEMP, 25.0), (W_WCKH, 4.0), (W_WCGH, 7.0), (W_NHIDE, 1.0),
+    ]
+    for i in 0..36 {
+        let (k, v) = set[i]
+        w[k] = v
+    }
+    refresh_derived(mut w)
+    w
+}
+
+/// Two species: a 3.5 cm shoaling tetra and a 14 cm angelfish that could swallow small fish.
+priv fn species() -> Vec<f64> {
+    let sp: Vec<f64> = Vec.filled<f64>(SP_STRIDE * 2, 0.0)
+    let tetra: [(u64, f64); 31] = [
+        (SP_LEN, 0.35), (SP_MASS, 0.35), (SP_CRUISE, 0.8), (SP_BURST, 4.0), (SP_TURN, 5.0), (SP_YLO, 0.3),
+        (SP_YHI, 0.7), (SP_SCHOOL, 0.8), (SP_SPACE, 1.8), (SP_GROUP, 8.0), (SP_TLO, 21.0), (SP_THI, 27.0),
+        (SP_PLO, 5.0), (SP_PHI, 7.6), (SP_GLO, 1.0), (SP_GHI, 12.0), (SP_O2LO, 5.0), (SP_SENS, 1.2),
+        (SP_EFLAKE, 1.0), (SP_EPELLET, 0.6), (SP_EWAFER, 0.0), (SP_EFROZEN, 1.0), (SP_ELIVE, 1.0), (SP_EALGAE, 0.0),
+        (SP_GAPE, 0.03), (SP_LIFE, 1800.0), (SP_BREED, 0.0), (SP_AIRBR, 0.0), (SP_INTER, 0.6), (SP_FISH, 1.0), (SP_MODE, 0.0),
+    ]
+    for i in 0..31 {
+        let (k, v) = tetra[i]
+        sp[k] = v
+        sp[SP_STRIDE + k] = v
+    }
+    let a = SP_STRIDE
+    sp[a + SP_LEN] = 1.4
+    sp[a + SP_MASS] = 28.0
+    sp[a + SP_MODE] = 1.0
+    sp[a + SP_GROUP] = 1.0
+    sp[a + SP_GAPE] = 0.4
+    sp[a + SP_SCHOOL] = 0.1
+    sp
+}
+
+/// One fast stem plant.
+priv fn flora() -> Vec<f64> {
+    let ps: Vec<f64> = Vec.filled<f64>(PS_STRIDE, 0.0)
+    ps[PS_GROWTH] = 0.09
+    ps[PS_MASS] = 3.0
+    ps[PS_HEIGHT] = 3.0
+    ps[PS_RADIUS] = 0.6
+    ps[PS_IK] = 0.2
+    ps[PS_KC] = 1.5
+    ps[PS_ROOT] = 0.4
+    ps
+}
+
+priv fn garden(n: u64) -> Vec<f64> {
+    let p: Vec<f64> = Vec.filled<f64>(P_STRIDE * 16, 0.0)
+    for i in 0..n {
+        let b = i * P_STRIDE
+        p[b + P_ALIVE] = 1.0
+        p[b + P_X] = i.to_f64() - 4.0
+        p[b + P_SIZE] = 0.6
+        p[b + P_HEALTH] = 1.0
+        p[b + P_SCALE] = 1.0
+    }
+    p
+}
+
+priv fn empty(n: u64) -> Vec<f64> { Vec.filled<f64>(n, 0.0) }
+
+priv fn stock(mut w: [f64], mut fish: [f64], sp: [f64], s: u64, n: u64) {
+    for i in 0..n { let _ = spawn(mut w, mut fish, sp, s, v3(i.to_f64() * 0.3 - 2.0, 2.0, 0.0), 1.0) }
+}
+
+priv fn alive(fish: [f64]) -> u64 {
+    let n: u64 = 0
+    for i in 0..fish.len() / F_STRIDE {
+        if fish[i * F_STRIDE + F_ALIVE] == 1.0 { n += 1 }
+    }
+    n
+}
+
+test "oxygen saturation and toxic ammonia match reference tables" {
+    assert (oxygen_saturation(25.0) - 8.25).abs() < 0.12
+    assert oxygen_saturation(30.0) < oxygen_saturation(20.0)
+    assert (toxic_share(8.0, 25.0) - 0.053).abs() < 0.006
+    assert toxic_share(6.5, 25.0) < 0.003
+    assert (ph_of(4.0, 12.0) - 7.0).abs() < 0.01
+}
+
+test "a mature planted tank stays healthy for two months" {
+    let w = world()
+    let sp = species()
+    let fish = empty(F_STRIDE * 64)
+    let ev = empty(EV_MAX * EV_STRIDE)
+    let food = empty(FD_STRIDE * 8)
+    let plants = garden(8)
+    stock(mut w, mut fish, sp, 0, 14)
+    w[W_AUTOFEED] = 1.0
+    step_eco(mut w, mut fish, mut plants, mut food, mut ev, sp, flora(), 1440.0, true)
+    assert alive(fish) >= 13
+    assert w[W_NH3] < 0.02
+    assert w[W_NO2] < 0.2
+    assert w[W_O2] > 5.5
+    assert w[W_PH] > 5.5 && w[W_PH] < 8.2
+    assert plants[P_SIZE] > 0.6
+}
+
+test "a new tank cycles: ammonia peaks, then nitrite, then nitrate builds up" {
+    let w = world()
+    let sp = species()
+    let fish = empty(F_STRIDE * 4)
+    let ev = empty(EV_MAX * EV_STRIDE)
+    let food = empty(FD_STRIDE)
+    let plants = empty(P_STRIDE)
+    w[W_AOB] = 0.004
+    w[W_NOB] = 0.003
+    w[W_TAN] = 2.0
+    w[W_NO3] = 0.0
+    let peak: f64 = 0.0
+    let day_tan: u64 = 99
+    let day_no2: u64 = 0
+    for d in 0..60 {
+        step_eco(mut w, mut fish, mut plants, mut food, mut ev, sp, flora(), 24.0, true)
+        if day_tan == 99 && w[W_TAN] < 1.0 { day_tan = d }
+        if w[W_NO2] > peak {
+            peak = w[W_NO2]
+            day_no2 = d
+        }
+    }
+    assert peak > 0.5
+    assert day_tan >= 4 && day_tan <= 28
+    assert day_no2 >= day_tan
+    assert w[W_TAN] < 0.05
+    assert w[W_NO2] < 0.1
+    assert w[W_NO3] > 1.5
+}
+
+test "ecology gives the same answer at 1x and at 50x" {
+    let a = world()
+    let b = world()
+    let sp = species()
+    let fa = empty(F_STRIDE)
+    let fb = empty(F_STRIDE)
+    let ev = empty(EV_MAX * EV_STRIDE)
+    let food = empty(FD_STRIDE)
+    let pa = garden(4)
+    let pb = garden(4)
+    a[W_TAN] = 1.0
+    b[W_TAN] = 1.0
+    for _i in 0..480 { step_eco(mut a, mut fa, mut pa, mut food, mut ev, sp, flora(), 0.0125, false) }
+    for _i in 0..12 { step_eco(mut b, mut fb, mut pb, mut food, mut ev, sp, flora(), 0.5, false) }
+    assert (a[W_TAN] - b[W_TAN]).abs() < 0.02
+    assert (a[W_O2] - b[W_O2]).abs() < 0.1
+    assert (pa[P_SIZE] - pb[P_SIZE]).abs() < 0.01
+}
+
+test "a water change replaces its share and restores the level" {
+    let w = world()
+    let ev = empty(EV_MAX * EV_STRIDE)
+    w[W_NO3] = 40.0
+    w[W_WCPHASE] = 1.0
+    w[W_WCFRAC] = 0.3
+    let lowest: f64 = 1.0
+    for _i in 0..2000 {
+        step_water_change(mut w, mut ev, 1.0 / 60.0)
+        lowest = lowest.min(w[W_LEVEL])
+    }
+    assert (w[W_NO3] - 28.0).abs() < 0.4
+    assert (lowest - 0.7).abs() < 0.01
+    assert w[W_LEVEL] == 1.0
+    assert w[W_WCPHASE] == 0.0
+}
+
+test "neglect has consequences, but slowly" {
+    let w = world()
+    let sp = species()
+    let fish = empty(F_STRIDE * 64)
+    let ev = empty(EV_MAX * EV_STRIDE)
+    let food = empty(FD_STRIDE)
+    let plants = empty(P_STRIDE)
+    stock(mut w, mut fish, sp, 0, 30)
+    w[W_AOB] = 0.004
+    w[W_NOB] = 0.003
+    w[W_FILTER] = 0.0
+    w[W_KH] = 14.0
+    w[W_DETRITUS] = 3000.0
+    step_eco(mut w, mut fish, mut plants, mut food, mut ev, sp, flora(), 2.0, true)
+    assert alive(fish) == 30
+    assert fish[F_HEALTH] > 0.8
+    step_eco(mut w, mut fish, mut plants, mut food, mut ev, sp, flora(), 480.0, true)
+    assert w[W_TAN] > 1.0
+    assert alive(fish) < 15
+}
+
+test "fish stay inside the glass and above the ground, and shoals hold together" {
+    let w = world()
+    let sp = species()
+    let fish = empty(F_STRIDE * 32)
+    let ev = empty(EV_MAX * EV_STRIDE)
+    let food = empty(FD_STRIDE)
+    let sch = empty(16)
+    let grid: Vec<f32> = Vec.filled<f32>(1600, 5.0)
+    let hmap: Vec<f32> = Vec.filled<f32>(256, 0.4)
+    let hides: [f64; 4] = [0.0, 0.6, -1.5, 1.0]
+    w[W_LIGHTNOW] = 0.7
+    stock(mut w, mut fish, sp, 0, 16)
+    stock(mut w, mut fish, sp, 1, 2)
+    for _i in 0..1800 { aq_step(mut w, mut fish, mut food, mut sch, mut ev, sp, grid, hmap, hides, 1.0 / 30.0) }
+    let far: f64 = 0.0
+    for i in 0..18 {
+        let b = i * F_STRIDE
+        assert fish[b + F_X].abs() < 5.0 && fish[b + F_Z].abs() < 2.0
+        assert fish[b + F_Y] > 0.4 && fish[b + F_Y] < 4.5
+        if i < 16 { far = far.max((fish[b + F_X] - fish[F_X]).abs()) }
+    }
+    assert far < 7.0
+}
+
+test "hovering fish hold still instead of twitching" {
+    let w = world()
+    let sp = species()
+    let fish = empty(F_STRIDE * 12)
+    let ev = empty(EV_MAX * EV_STRIDE)
+    let food = empty(FD_STRIDE)
+    let sch = empty(16)
+    let grid: Vec<f32> = Vec.filled<f32>(1600, 5.0)
+    let hmap: Vec<f32> = Vec.filled<f32>(256, 0.4)
+    w[W_LIGHTNOW] = 0.7
+    // Long pauses between bursts, as tetras do.
+    sp[SP_INTER] = 0.8
+    stock(mut w, mut fish, sp, 0, 12)
+    let flips: f64 = 0.0
+    let hover: f64 = 0.0
+    let sign = empty(12)
+    for n in 0..3600 {
+        let turning = empty(12)
+        for i in 0..12 { turning[i] = fish[i * F_STRIDE + F_YAW] }
+        aq_step(mut w, mut fish, mut food, mut sch, mut ev, sp, grid, hmap, [], 1.0 / 60.0)
+        for i in 0..12 {
+            let rate = wrap_angle(fish[i * F_STRIDE + F_YAW] - turning[i]) * 60.0
+            let slow = n > 300 && fish[i * F_STRIDE + F_SPD] < sp[SP_CRUISE] * 0.3
+            if slow { hover += 1.0 / 60.0 }
+            if rate.abs() > 0.15 {
+                let now: f64 = if rate > 0.0 { 1.0 } else { 0.0 - 1.0 }
+                if slow && sign[i] * now < 0.0 { flips += 1.0 }
+                sign[i] = now
+            }
+        }
+    }
+    assert hover > 20.0
+    // Changes of turning direction per second of hovering.
+    assert flips / hover < 0.6
+}
+
+test "hungry fish find a flake and eat it" {
+    let w = world()
+    let sp = species()
+    let fish = empty(F_STRIDE * 2)
+    let ev = empty(EV_MAX * EV_STRIDE)
+    let food = empty(FD_STRIDE)
+    let sch = empty(16)
+    let grid: Vec<f32> = Vec.filled<f32>(1600, 5.0)
+    let hmap: Vec<f32> = Vec.filled<f32>(256, 0.4)
+    w[W_LIGHTNOW] = 0.7
+    stock(mut w, mut fish, sp, 0, 1)
+    fish[F_HUNGER] = 0.9
+    food[FD_KIND] = 1.0
+    food[FD_Y] = 4.4
+    food[FD_MASS] = 0.2
+    food[FD_MASS0] = 0.2
+    food[FD_SOAK] = 5.0
+    for _i in 0..1500 { aq_step(mut w, mut fish, mut food, mut sch, mut ev, sp, grid, hmap, [], 1.0 / 30.0) }
+    assert food[FD_KIND] == 0.0
+    assert fish[F_HUNGER] < 0.75
+}
+
+test "only prey that fits a mouth is ever hunted" {
+    let w = world()
+    let sp = species()
+    let fish = empty(F_STRIDE * 8)
+    let ev = empty(EV_MAX * EV_STRIDE)
+    let food = empty(FD_STRIDE)
+    let sch = empty(16)
+    let grid: Vec<f32> = Vec.filled<f32>(1600, 5.0)
+    let hmap: Vec<f32> = Vec.filled<f32>(256, 0.4)
+    w[W_LIGHTNOW] = 0.7
+    sp[SP_STRIDE + SP_GAPE] = 0.2
+    stock(mut w, mut fish, sp, 0, 6)
+    stock(mut w, mut fish, sp, 1, 1)
+    fish[6 * F_STRIDE + F_HUNGER] = 1.0
+    for _i in 0..1800 { aq_step(mut w, mut fish, mut food, mut sch, mut ev, sp, grid, hmap, [], 1.0 / 30.0) }
+    assert alive(fish) == 7
+}

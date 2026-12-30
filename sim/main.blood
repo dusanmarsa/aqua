@@ -1,0 +1,64 @@
+/// The module's exports. Every table is a flat slice owned by the caller, so the browser can read
+/// results straight out of linear memory and save a tank by copying arrays.
+namespace aqua
+
+/// One frame of motion: `dt` seconds of swimming, sinking and water changing.
+@export("aq_step")
+pub fn aq_step(mut w: [f64], mut fish: [f64], mut food: [f64], mut sch: [f64], mut ev: [f64], sp: [f64], grid: [f32], hmap: [f32], hides: [f64], dt: f64) {
+    let left = dt.min(0.4)
+    while left > 0.0001 {
+        let h = left.min(1.0 / 45.0)
+        left -= h
+        w[W_TIME] = w[W_TIME] + h
+        w[W_DISTURB] = (w[W_DISTURB] - h).max(0.0)
+        step_water_change(mut w, mut ev, h)
+        step_food(mut w, mut food, hmap, grid, h)
+        step_shoals(mut w, fish, mut sch, sp, grid, hmap, h)
+        for i in 0..fish.len() / F_STRIDE {
+            let b = i * F_STRIDE
+            let alive = fish[b + F_ALIVE]
+            if alive == 0.0 { continue }
+            if alive == 2.0 {
+                step_dead(mut w, mut fish, sp, hmap, i, h)
+            } else if sp[fish[b + F_SP].to_u64() * SP_STRIDE + SP_MODE] > 2.5 {
+                step_crawler(mut w, mut fish, mut food, sp, grid, hmap, i, h)
+            } else {
+                step_swimmer(mut w, mut fish, mut food, sch, mut ev, sp, grid, hmap, hides, i, h)
+            }
+        }
+    }
+}
+
+/// Advances chemistry, plants and life by `hours`. `skip` is 1 when nobody is swimming meanwhile.
+@export("aq_eco")
+pub fn aq_eco(mut w: [f64], mut fish: [f64], mut plants: [f64], mut food: [f64], mut ev: [f64], sp: [f64], ps: [f64], hours: f64, skip: u32) {
+    step_eco(mut w, mut fish, mut plants, mut food, mut ev, sp, ps, hours, skip == 1)
+}
+
+/// Adds an animal and returns its slot, or the table's capacity when there is no room.
+@export("aq_spawn")
+pub fn aq_spawn(mut w: [f64], mut fish: [f64], sp: [f64], s: u32, x: f64, y: f64, z: f64, size: f64) -> u32 {
+    (spawn(mut w, mut fish, sp, s.to_u64(), v3(x, y, z), size) / F_STRIDE).to_u32()
+}
+
+/// Recomputes pH, toxic ammonia and oxygen saturation after a setting changed.
+@export("aq_refresh")
+pub fn aq_refresh(mut w: [f64]) { refresh_derived(mut w) }
+
+/// Keeps every export reachable: a cdylib contains only what its root calls.
+@export("aq_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4151_5541 {
+        let a: [f64; 1] = [0.0]
+        let b: [f64; 1] = [0.0]
+        let c: [f64; 1] = [0.0]
+        let d: [f64; 1] = [0.0]
+        let e: [f64; 1] = [0.0]
+        let g: [f32; 1] = [0.0]
+        aq_step(mut a, mut b, mut c, mut d, mut e, [], g, g, [], 0.1)
+        aq_eco(mut a, mut b, mut c, mut d, mut e, [], [], 0.1, 0)
+        let _ = aq_spawn(mut a, mut b, [], 0, 0.0, 0.0, 0.0, 1.0)
+        aq_refresh(mut a)
+    }
+    flag
+}

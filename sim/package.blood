@@ -1,0 +1,10 @@
+/// The Aqua simulation core: fish behaviour and tank ecology, compiled to a freestanding
+/// WebAssembly module with no host imports. The browser runs it inside a Web Worker.
+Package {
+    name: "aqua-sim"
+    src: "."
+    entry: "aqua.root"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["aq_*"] }
+}

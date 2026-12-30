@@ -1,0 +1,537 @@
+/// Behaviour and motion of free swimming fish.
+namespace aqua
+
+/// What one fish senses about the animals around it.
+priv struct Senses {
+    apart: V3
+    align: V3
+    centre: V3
+    mates: f64
+    push: V3
+    hunter: V3
+    hunted: bool
+}
+
+priv fn pos(t: [f64], b: u64) -> V3 { v3(t[b + F_X], t[b + F_Y], t[b + F_Z]) }
+
+pub fn put_pos(mut t: [f64], b: u64, p: V3) {
+    t[b + F_X] = p.x
+    t[b + F_Y] = p.y
+    t[b + F_Z] = p.z
+}
+
+pub fn heading(yaw: f64, pitch: f64) -> V3 {
+    let c = pitch.cos()
+    v3(yaw.cos() * c, pitch.sin(), yaw.sin() * c)
+}
+
+priv fn sense(fish: [f64], sp: [f64], i: u64) -> Senses {
+    let zero = v3(0.0, 0.0, 0.0)
+    let o = Senses { apart: zero, align: zero, centre: zero, mates: 0.0, push: zero, hunter: zero, hunted: false }
+    let b = i * F_STRIDE
+    let s = fish[b + F_SP].to_u64()
+    let sb = s * SP_STRIDE
+    let p = pos(fish, b)
+    let len = sp[sb + SP_LEN] * fish[b + F_SIZE]
+    let see = 1.6 + len * 4.0
+    let space = len * sp[sb + SP_SPACE]
+    for j in 0..fish.len() / F_STRIDE {
+        let c = j * F_STRIDE
+        if j == i || fish[c + F_ALIVE] != 1.0 { continue }
+        let st = fish[c + F_STATE].to_u64()
+        if (st == ST_CHASE || st == ST_HUNT) && fish[c + F_TARGET].to_u64() == i {
+            o.hunted = true
+            o.hunter = pos(fish, c)
+        }
+        let d = p.sub(pos(fish, c))
+        if d.x.abs() > see || d.y.abs() > see || d.z.abs() > see { continue }
+        let r = d.len().max(0.01)
+        let t = fish[c + F_SP].to_u64()
+        let tb = t * SP_STRIDE
+        if sp[tb + SP_FISH] < 0.5 { continue }
+        let other = sp[tb + SP_LEN] * fish[c + F_SIZE]
+        let keep = (len + other) * 0.55 + 0.06
+        if r < keep { o.push = o.push.add(d.scale((keep - r) / (keep * r))) }
+        // Give a mouth that could swallow you a wide berth.
+        let gape = sp[tb + SP_GAPE] * fish[c + F_SIZE]
+        if gape > len && r < 2.6 { o.push = o.push.add(d.scale((2.6 - r) / (2.6 * r) * 0.8)) }
+        if t == s && r < see {
+            let near = 1.0 / (1.0 + r)
+            o.mates += near
+            o.centre = o.centre.add(pos(fish, c).scale(near))
+            o.align = o.align.add(v3(fish[c + F_VX], fish[c + F_VY], fish[c + F_VZ]).scale(near))
+            if r < space { o.apart = o.apart.add(d.scale((space - r) / (space * r))) }
+        }
+    }
+    if o.mates > 0.0 {
+        o.centre = o.centre.scale(1.0 / o.mates).sub(p)
+        o.align = o.align.scale(1.0 / o.mates)
+    }
+    o
+}
+
+/// A random open-water point inside the preferred band of species `s`.
+priv fn wander_goal(mut w: [f64], sp: [f64], grid: [f32], hmap: [f32], s: u64, from: V3) -> V3 {
+    let sb = s * SP_STRIDE
+    let len = sp[sb + SP_LEN]
+    let best = from
+    let score: f64 = 0.0 - 1.0
+    for _k in 0..5 {
+        let mx = w[W_TX] - 0.5 - len * 0.5
+        let mz = w[W_TZ] - 0.4 - len * 0.4
+        let x = between(mut w, 0.0 - mx, mx)
+        let z = between(mut w, 0.0 - mz, mz)
+        let lo = ground(w, hmap, x, z)
+        let top = surface(w)
+        let y = lo + (top - lo) * between(mut w, sp[sb + SP_YLO], sp[sb + SP_YHI])
+        let q = v3(x, y, z)
+        let open = solid(w, grid, q).min(1.2)
+        let near = 1.0 / (1.0 + q.sub(from).len() * 0.15)
+        let v = open * near
+        if v > score {
+            score = v
+            best = q
+        }
+    }
+    best
+}
+
+priv fn set_goal(mut fish: [f64], b: u64, g: V3) {
+    fish[b + F_GX] = g.x
+    fish[b + F_GY] = g.y
+    fish[b + F_GZ] = g.z
+}
+
+/// Picks the hiding spot that is closest to the fish.
+priv fn nearest_hide(w: [f64], hides: [f64], p: V3) -> V3 {
+    let best: f64 = 1.0e9
+    let at = v3(p.x, p.y * 0.4, 0.0 - w[W_TZ] * 0.6)
+    for k in 0..std.num.min(w[W_NHIDE].to_u64(), hides.len() / 4) {
+        let h = v3(hides[k * 4], hides[k * 4 + 1], hides[k * 4 + 2])
+        let d = h.sub(p).len() / (0.4 + hides[k * 4 + 3])
+        if d < best {
+            best = d
+            at = h
+        }
+    }
+    at
+}
+
+priv fn go(mut fish: [f64], b: u64, state: u64, secs: f64) {
+    fish[b + F_STATE] = state.to_f64()
+    fish[b + F_TIMER] = secs
+}
+
+/// True when this fish should be asleep now.
+pub fn drowsy(w: [f64], sp: [f64], s: u64) -> bool {
+    let dark = w[W_LIGHTNOW] < 0.1
+    if sp[s * SP_STRIDE + SP_NOCT] > 0.5 { !dark } else { dark }
+}
+
+/// The next thing to do once the current behaviour has run its course.
+priv fn decide(mut w: [f64], mut fish: [f64], sch: [f64], sp: [f64], grid: [f32], hmap: [f32], hides: [f64], i: u64) {
+    let b = i * F_STRIDE
+    let s = fish[b + F_SP].to_u64()
+    let sb = s * SP_STRIDE
+    let p = pos(fish, b)
+    let r = rnd(mut w)
+    let mode = sp[sb + SP_MODE].to_u64()
+    if drowsy(w, sp, s) && r < 0.94 {
+        let g = nearest_hide(w, hides, p)
+        let k = 0.25 + 0.5 * fish[b + F_SEED]
+        let y = ground(w, hmap, p.x, p.z) + (surface(w) - ground(w, hmap, p.x, p.z)) * (0.15 + 0.25 * fish[b + F_SEED])
+        set_goal(mut fish, b, v3(p.x + (g.x - p.x) * k, y, p.z + (g.z - p.z) * k))
+        go(mut fish, b, ST_REST, between(mut w, 25.0, 70.0))
+        return
+    }
+    let fear = fish[b + F_STRESS] * 0.7 + (1.0 - fish[b + F_BOLD]) * 0.12 + w[W_DISTURB].min(6.0) * 0.12
+    if r < fear * 0.6 {
+        set_goal(mut fish, b, nearest_hide(w, hides, p))
+        go(mut fish, b, ST_HIDE, between(mut w, 6.0, 22.0))
+        return
+    }
+    let u = rnd(mut w)
+    let airless = w[W_O2] < sp[sb + SP_O2LO]
+    if (sp[sb + SP_AIRBR] > 0.5 && u < 0.05) || (airless && u < 0.6) {
+        set_goal(mut fish, b, v3(p.x + between(mut w, 0.0 - 0.6, 0.6), surface(w) - 0.06, p.z))
+        go(mut fish, b, ST_GULP, if airless { between(mut w, 6.0, 14.0) } else { 6.0 })
+        return
+    }
+    if mode == 2 {
+        // Bottom dwellers move in short dashes with pauses to sift the substrate.
+        if u < 0.52 {
+            set_goal(mut fish, b, p)
+            go(mut fish, b, ST_GRAZE, between(mut w, 1.0, 5.0))
+        } else {
+            let hop = between(mut w, 1.0, 4.5)
+            let a = between(mut w, 0.0, std.f64.TAU)
+            let k = s * 8
+            let pull = sp[sb + SP_SCHOOL] * 0.5
+            let x = p.x + a.cos() * hop + (sch[k] - p.x) * pull
+            let z = p.z + a.sin() * hop + (sch[k + 2] - p.z) * pull
+            set_goal(mut fish, b, v3(x.clamp(0.4 - w[W_TX], w[W_TX] - 0.4), 0.0, z.clamp(0.4 - w[W_TZ], w[W_TZ] - 0.4)))
+            go(mut fish, b, ST_CRUISE, between(mut w, 1.5, 4.0))
+        }
+        return
+    }
+    if sp[sb + SP_TERR] > 0.0 && u < 0.45 {
+        let t = sp[sb + SP_TERR]
+        let g = v3(fish[b + F_HX] + between(mut w, 0.0 - t, t) * 0.7, fish[b + F_HY] + between(mut w, 0.0 - t, t) * 0.4, fish[b + F_HZ] + between(mut w, 0.0 - t, t) * 0.6)
+        set_goal(mut fish, b, g)
+        go(mut fish, b, ST_CRUISE, between(mut w, 4.0, 10.0))
+        return
+    }
+    if u > 0.62 + 0.3 * sp[sb + SP_SCHOOL] || sp[sb + SP_SCHOOL] < 0.3 {
+        set_goal(mut fish, b, wander_goal(mut w, sp, grid, hmap, s, p))
+        go(mut fish, b, ST_EXPLORE, between(mut w, 4.0, 11.0))
+    } else {
+        go(mut fish, b, ST_CRUISE, between(mut w, 3.0, 9.0))
+    }
+}
+
+/// Moves each shoal's shared destination now and then.
+pub fn step_shoals(mut w: [f64], fish: [f64], mut sch: [f64], sp: [f64], grid: [f32], hmap: [f32], dt: f64) {
+    for s in 0..sp.len() / SP_STRIDE {
+        let k = s * 8
+        sch[k + 3] = sch[k + 3] - dt
+        if sch[k + 3] <= 0.0 && sp[s * SP_STRIDE + SP_FISH] > 0.5 {
+            let g = wander_goal(mut w, sp, grid, hmap, s, v3(0.0 - sch[k], sch[k + 1], sch[k + 2]))
+            sch[k] = g.x
+            sch[k + 1] = g.y
+            sch[k + 2] = g.z
+            sch[k + 3] = between(mut w, 7.0, 20.0) / (0.4 + sp[s * SP_STRIDE + SP_CRUISE])
+        }
+    }
+    let _ = fish.len()
+}
+
+/// Looks for a rival to drive off or a prey animal to hunt; returns true when a pursuit starts.
+priv fn pursue(mut w: [f64], mut fish: [f64], sp: [f64], i: u64) -> bool {
+    let b = i * F_STRIDE
+    let s = fish[b + F_SP].to_u64()
+    let sb = s * SP_STRIDE
+    let p = pos(fish, b)
+    let home = v3(fish[b + F_HX], fish[b + F_HY], fish[b + F_HZ])
+    let gape = sp[sb + SP_GAPE] * fish[b + F_SIZE]
+    let mine = sp[sb + SP_LEN] * fish[b + F_SIZE]
+    for j in 0..fish.len() / F_STRIDE {
+        let c = j * F_STRIDE
+        if j == i || fish[c + F_ALIVE] != 1.0 { continue }
+        let q = pos(fish, c)
+        let r = q.sub(p).len()
+        if r > 4.0 { continue }
+        let t = fish[c + F_SP].to_u64()
+        let tb = t * SP_STRIDE
+        let theirs = sp[tb + SP_LEN] * fish[c + F_SIZE]
+        // Hunting needs an appetite, a mouth that fits, and a moment of carelessness.
+        if gape >= theirs && t != s && fish[b + F_HUNGER] > 0.55 && rnd(mut w) < 0.10 {
+            fish[b + F_TARGET] = j.to_f64()
+            go(mut fish, b, ST_HUNT, between(mut w, 2.0, 4.5))
+            fish[b + F_COOL] = between(mut w, 90.0, 400.0)
+            return true
+        }
+        if sp[tb + SP_FISH] < 0.5 { continue }
+        let rivals = t == s && fish[b + F_SEX] > 0.5 && fish[c + F_SEX] > 0.5
+        let urge = if rivals { sp[sb + SP_RIVAL] } else { sp[sb + SP_AGGR] }
+        let trespass = sp[sb + SP_TERR] > 0.0 && q.sub(home).len() < sp[sb + SP_TERR]
+        let level = if trespass { 1.0 } else { 0.35 }
+        if urge > 0.05 && theirs < mine * 1.6 && r < 0.8 + mine * 2.0 && rnd(mut w) < urge * level * 0.5 {
+            fish[b + F_TARGET] = j.to_f64()
+            go(mut fish, b, ST_CHASE, between(mut w, 0.8, 2.4))
+            fish[b + F_COOL] = between(mut w, 6.0, 26.0) / (0.3 + urge)
+            fish[c + F_CHASED] = fish[c + F_CHASED] + 20.0 * urge
+            return true
+        }
+    }
+    false
+}
+
+/// One motion step for a free swimming fish.
+pub fn step_swimmer(mut w: [f64], mut fish: [f64], mut food: [f64], sch: [f64], mut ev: [f64], sp: [f64], grid: [f32], hmap: [f32], hides: [f64], i: u64, dt: f64) {
+    let b = i * F_STRIDE
+    let s = fish[b + F_SP].to_u64()
+    let sb = s * SP_STRIDE
+    let mode = sp[sb + SP_MODE].to_u64()
+    let len = sp[sb + SP_LEN] * fish[b + F_SIZE]
+    let p = pos(fish, b)
+    let near = sense(fish, sp, i)
+    let small = 0.35 + 0.65 * fish[b + F_SIZE]
+    let vigour = (0.35 + 0.65 * fish[b + F_HEALTH]) * small
+    let cruise = sp[sb + SP_CRUISE] * vigour * (0.7 + 0.6 * fish[b + F_ACTIVE])
+    let burst = sp[sb + SP_BURST] * vigour
+
+    fish[b + F_TIMER] = fish[b + F_TIMER] - dt
+    fish[b + F_COOL] = (fish[b + F_COOL] - dt).max(0.0)
+    fish[b + F_BITE] = (fish[b + F_BITE] - dt).max(0.0)
+    fish[b + F_CHASED] = ease(fish[b + F_CHASED], 0.0, 0.02, dt)
+
+    // Interruptions first: danger, then food, then rivals.
+    let state = fish[b + F_STATE].to_u64()
+    if near.hunted && state != ST_FLEE {
+        go(mut fish, b, ST_FLEE, between(mut w, 0.9, 2.0))
+        let run = p.sub(near.hunter).unit().scale(3.5)
+        set_goal(mut fish, b, v3(p.x + run.x, p.y + run.y * 0.5, p.z + run.z))
+    } else if state != ST_FLEE && state != ST_FEED && state != ST_HUNT && state != ST_CHASE && !drowsy(w, sp, s) {
+        if fish[b + F_HUNGER] > 0.06 && rnd(mut w) < 2.5 * dt {
+            let f = best_food(fish, food, sp, i)
+            if f < food.len() {
+                fish[b + F_TARGET] = f.to_f64()
+                go(mut fish, b, ST_FEED, 6.0)
+            }
+        } else if fish[b + F_COOL] <= 0.0 && rnd(mut w) < 0.5 * dt {
+            let _ = pursue(mut w, mut fish, sp, i)
+        }
+    }
+    if fish[b + F_TIMER] <= 0.0 { decide(mut w, mut fish, sch, sp, grid, hmap, hides, i) }
+    state = fish[b + F_STATE].to_u64()
+
+    let goal = v3(fish[b + F_GX], fish[b + F_GY], fish[b + F_GZ])
+    let want = cruise
+    let shoal = sp[sb + SP_SCHOOL] * (0.5 + 0.5 * fish[b + F_SOCIAL])
+    let eager: f64 = 1.0
+    let tight = false
+    match state {
+        ST_CRUISE => {
+            if shoal > 0.3 && mode != 2 {
+                let k = s * 8
+                let wide = 0.5 + len * 2.2
+                let a = fish[b + F_SEED] * std.f64.TAU + w[W_TIME] * 0.07
+                goal = v3(sch[k] + a.cos() * wide * 1.5, sch[k + 1] + (a * 2.3).sin() * wide * 0.7, sch[k + 2] + a.sin() * wide)
+            }
+            if mode == 2 { want = cruise * 1.5 }
+        }
+        ST_EXPLORE => { want = cruise * 0.72 }
+        ST_FEED => {
+            let f = fish[b + F_TARGET].to_u64()
+            if f + FD_STRIDE <= food.len() && food[f + FD_KIND] > 0.5 && fish[b + F_HUNGER] > 0.015 {
+                goal = v3(food[f + FD_X], food[f + FD_Y], food[f + FD_Z])
+                let mouth = p.add(heading(fish[b + F_YAW], fish[b + F_PITCH]).scale(len * 0.46))
+                let d = goal.sub(mouth).len()
+                want = (cruise * 1.3 + burst * 0.35 * fish[b + F_HUNGER]) * ramp(d, 0.0 - 0.15, 0.6).max(0.25)
+                eager = 2.2
+                tight = true
+                if d < 0.14 + len * 0.16 && fish[b + F_BITE] <= 0.0 {
+                    bite(mut fish, mut food, sp, i, f)
+                    if food[f + FD_KIND].to_u64() != 3 || rnd(mut w) < 0.1 { fish[b + F_TIMER] = 0.0 }
+                }
+            } else {
+                fish[b + F_TIMER] = 0.0
+                want = cruise * 0.6
+            }
+        }
+        ST_HIDE => {
+            tight = true
+            want = if goal.sub(p).len() < 0.5 { 0.03 } else { cruise * 1.25 }
+        }
+        ST_REST => {
+            tight = true
+            want = if goal.sub(p).len() < 0.6 { 0.0 } else { cruise * 0.35 }
+        }
+        ST_CHASE | ST_HUNT => {
+            let j = fish[b + F_TARGET].to_u64()
+            let c = j * F_STRIDE
+            if c + F_STRIDE <= fish.len() && fish[c + F_ALIVE] == 1.0 {
+                goal = pos(fish, c)
+                want = burst * 0.85
+                eager = 2.0
+                let mouth = p.add(heading(fish[b + F_YAW], fish[b + F_PITCH]).scale(len * 0.46))
+                if state == ST_HUNT && goal.sub(mouth).len() < 0.1 + len * 0.18 {
+                    emit(mut w, mut ev, EV_EATEN, fish[c + F_SP], fish[c + F_ID], fish[b + F_SP])
+                    let meal = body_mass(fish, sp, j) * 25.0
+                    fish[b + F_GUT] = fish[b + F_GUT] + meal
+                    fish[b + F_HUNGER] = (fish[b + F_HUNGER] - meal / (2.1 * body_mass(fish, sp, i))).clamp(0.0, 1.0)
+                    fish[b + F_BITE] = 0.5
+                    fish[c + F_ALIVE] = 0.0
+                    fish[b + F_TIMER] = 0.0
+                }
+            } else {
+                fish[b + F_TIMER] = 0.0
+            }
+        }
+        ST_FLEE => {
+            want = burst
+            eager = 2.4
+        }
+        ST_GRAZE => { want = 0.0 }
+        ST_GULP => {
+            want = cruise * 1.4
+            eager = 1.6
+            if goal.y - p.y < 0.1 + len * 0.3 {
+                want = 0.05
+                if fish[b + F_BITE] <= 0.0 { fish[b + F_BITE] = 0.6 }
+                if w[W_O2] > sp[sb + SP_O2LO] { fish[b + F_TIMER] = fish[b + F_TIMER].min(0.4) }
+            }
+        }
+        _ => {}
+    }
+
+    // Bursts and glides: many small fish beat, coast and hover rather than cruise steadily.
+    let calm = state == ST_CRUISE || state == ST_EXPLORE
+    if calm {
+        let t = w[W_TIME] * (0.55 + 0.6 * fish[b + F_SEED]) + fish[b + F_SEED] * 57.0
+        let g = 0.5 + 0.5 * (t.sin() + 0.45 * (t * 2.3 + 1.0).sin()) / 1.45
+        want = want * (1.0 - sp[sb + SP_INTER] * 0.85 * ramp(g, 0.35, 0.75))
+    }
+
+    // Steering.
+    let to = goal.sub(p)
+    let far = to.len()
+    let steer = to.unit().scale(eager * ramp(far, 0.0, 0.8))
+    if calm && far < 0.4 && mode != 2 { fish[b + F_TIMER] = fish[b + F_TIMER].min(0.3) }
+    if state != ST_HUNT && state != ST_CHASE {
+        steer = steer.add(near.push.limit(1.5).scale(if state == ST_FEED { 0.5 } else { 1.3 }))
+        steer = steer.add(near.apart.limit(1.2).scale(0.9))
+    }
+    if calm && shoal > 0.0 {
+        steer = steer.add(near.centre.limit(1.0).scale(0.55 * shoal))
+        steer = steer.add(near.align.scale(0.8 * shoal / (0.3 + cruise)))
+    }
+    let t = w[W_TIME] * 0.6 + fish[b + F_SEED] * 91.0
+    steer = steer.add(v3(t.sin() * 0.18, (t * 0.71).sin() * 0.07, (t * 1.13).cos() * 0.18))
+
+    // Solid things: react to where the body is and to where it is about to be.
+    let fwd = heading(fish[b + F_YAW], fish[b + F_PITCH])
+    let body = 0.05 + len * 0.22
+    let margin = if tight { body + 0.12 } else { body + 0.4 + len * 0.3 }
+    let here = solid(w, grid, p)
+    let q = p.add(fwd.scale(len * 0.6 + fish[b + F_SPD] * 0.55))
+    let ahead = solid(w, grid, q)
+    if here < margin { steer = steer.add(away(w, grid, p).scale(2.6 * (margin - here) / margin)) }
+    if ahead < margin { steer = steer.add(away(w, grid, q).scale(2.2 * (margin - ahead) / margin)) }
+    let top = surface(w)
+    let side = 0.18 + len * (if tight { 0.35 } else { 0.75 })
+    let mx = w[W_TX]
+    let mz = w[W_TZ]
+    let floor = if mode == 2 { footing(w, hmap, p) } else { sand(w, hmap, p.x, p.z) }
+    steer.x += 2.4 * (ramp(side - (q.x + mx), 0.0, side) - ramp(side - (mx - q.x), 0.0, side))
+    steer.z += 2.4 * (ramp(side - (q.z + mz), 0.0, side) - ramp(side - (mz - q.z), 0.0, side))
+    let low = body + (if tight { 0.02 } else { 0.25 })
+    if mode != 2 { steer.y += 2.0 * ramp(low - (q.y - floor), 0.0, low) }
+    if state != ST_GULP && state != ST_FEED { steer.y -= 2.0 * ramp(0.35 + body - (top - q.y), 0.0, 0.35 + body) }
+    if calm && mode != 2 {
+        let lo = floor + (top - floor) * sp[sb + SP_YLO]
+        let hi = floor + (top - floor) * sp[sb + SP_YHI]
+        steer.y += 0.7 * (ramp(lo - p.y, 0.0, 1.2) - ramp(p.y - hi, 0.0, 1.2))
+    }
+    if mode == 2 && state != ST_GULP && state != ST_FLEE {
+        steer.y = (floor + len * 0.2 - p.y) * 2.5
+    }
+
+    // Neighbours and obstacles change by the moment; a fish answers their trend, and faster when it matters.
+    let alert = state == ST_FLEE || state == ST_FEED || state == ST_CHASE || state == ST_HUNT || state == ST_GULP
+    let wary = ramp(margin - here.min(ahead), 0.0, margin)
+    let heed = if alert { 16.0 } else { 3.2 + 9.0 * wary }
+    steer = v3(ease(fish[b + F_SX], steer.x, heed, dt), if mode == 2 { steer.y } else { ease(fish[b + F_SY], steer.y, heed, dt) }, ease(fish[b + F_SZ], steer.z, heed, dt))
+    fish[b + F_SX] = steer.x
+    fish[b + F_SY] = steer.y
+    fish[b + F_SZ] = steer.z
+
+    // Turn towards the steering direction: the turn builds up and eases off, and never overshoots.
+    let dir = steer.unit()
+    let urge = steer.len()
+    let yaw = fish[b + F_YAW]
+    let spin = fish[b + F_SPIN]
+    let flat = (dir.x * dir.x + dir.z * dir.z).sqrt()
+    let diff = if flat > 0.001 { wrap_angle(dir.z.atan2(dir.x) - yaw) } else { 0.0 }
+    // Past a half turn, carry on the way it is already going.
+    if diff.abs() > 2.2 && diff * spin < 0.0 && spin.abs() > 0.3 { diff = diff + (if spin > 0.0 { std.f64.TAU } else { 0.0 - std.f64.TAU }) }
+    let agile = sp[sb + SP_TURN] * (if state == ST_FLEE || state == ST_FEED { 1.8 } else { 1.0 })
+    let idle = state == ST_REST || state == ST_GRAZE
+    let still = if alert { 0.0 } else { 1.0 - ramp(fish[b + F_SPD] / (cruise + 0.001), 0.15, 0.6) }
+    // A hovering fish lets small course errors be.
+    let slack = 0.4 * still
+    let err = if diff > slack { diff - slack } else if diff < 0.0 - slack { diff + slack } else { 0.0 }
+    let care = ramp(flat, 0.04, 0.2) * ramp(urge, 0.08, 0.4)
+    let brisk = if alert { 11.0 } else { (6.5 - 2.5 * still) * (if idle { 0.5 } else { 1.0 }) }
+    let most = agile * (1.0 - 0.45 * still) * (if idle { 0.2 } else { 1.0 })
+    let pull = (err * care * brisk * 0.5).clamp(0.0 - most, most)
+    spin = (spin + pull * 2.0 * brisk * dt) / (1.0 + 2.0 * brisk * dt)
+    fish[b + F_SPIN] = spin
+    // The muscles pull first, the head comes round, and the tail follows through.
+    fish[b + F_BEND] = ease(fish[b + F_BEND], ((spin * 0.45 + pull * 0.55) / sp[sb + SP_TURN]).clamp(0.0 - 1.8, 1.8), 11.0, dt)
+    fish[b + F_TRAIL] = ease(fish[b + F_TRAIL], fish[b + F_BEND], 7.0, dt)
+    yaw = wrap_angle(yaw + spin * dt)
+    let steep: f64 = match mode {
+        1 => 0.42,
+        2 => 0.5,
+        _ => 0.62,
+    }
+    if state == ST_FEED || state == ST_GULP || state == ST_FLEE { steep = 0.95 }
+    let level = if tight { 1.0 } else { ramp(want, 0.02, 0.2) * ramp(urge, 0.05, 0.4) }
+    let tilt = dir.y.clamp(0.0 - 1.0, 1.0).asin().clamp(0.0 - steep, steep) * level
+    if state == ST_GRAZE { tilt = 0.0 - 0.3 - 0.12 * (w[W_TIME] * 3.0 + fish[b + F_SEED] * 20.0).sin() }
+    fish[b + F_PITCH] = ease(fish[b + F_PITCH], tilt, 3.5, dt)
+    fish[b + F_YAW] = yaw
+
+    let facing = diff.cos().max(if alert || tight { 0.18 } else { 0.42 })
+    let aim = (want * facing).min(burst)
+    let quick = if aim > fish[b + F_SPD] { 2.5 + 3.0 * eager } else { 1.3 }
+    let before = fish[b + F_SPD]
+    fish[b + F_SPD] = ease(before, aim, quick, dt)
+    let spd = fish[b + F_SPD]
+    let along = heading(yaw, fish[b + F_PITCH]).scale(spd)
+    // Paired fins and the swim bladder trim position without turning the body.
+    let trim = dir.scale(want.min(cruise) * (if mode == 1 { 0.45 } else { 0.28 }) * urge.min(1.0))
+    // They push well forwards and up, and poorly sideways.
+    let ahead_of = v3(yaw.cos(), 0.0, yaw.sin())
+    let on = trim.x * ahead_of.x + trim.z * ahead_of.z
+    let across = if mode == 1 || alert { 0.7 } else { 0.35 }
+    let keep = if on > 0.0 { 1.0 } else { across }
+    trim = v3(ahead_of.x * on * keep + (trim.x - ahead_of.x * on) * across, trim.y, ahead_of.z * on * keep + (trim.z - ahead_of.z * on) * across)
+    if idle { trim = v3(0.0, dir.y * 0.05, 0.0) }
+    if mode == 2 && state != ST_GULP { trim = v3(trim.x, (floor + len * 0.2 - p.y) * 3.0, trim.z) }
+    let aimed = along.add(trim)
+    let v = v3(fish[b + F_VX], fish[b + F_VY], fish[b + F_VZ])
+    v = v3(ease(v.x, aimed.x, 6.0, dt), ease(v.y, aimed.y, 5.0, dt), ease(v.z, aimed.z, 6.0, dt))
+    p = p.add(v.scale(dt))
+
+    // Hard limits: never through glass, ground or stone.
+    let edge = 0.06 + len * 0.2
+    p = v3(p.x.clamp(edge - mx, mx - edge), p.y, p.z.clamp(edge - mz, mz - edge))
+    let base = footing(w, hmap, p)
+    let under = solid(w, grid, p)
+    if under < body * 0.8 { p = p.add(away(w, grid, p).scale((body * 0.8 - under) * (6.0 * dt).min(1.0))) }
+    let foot = if mode == 2 { base + len * 0.14 } else { sand(w, hmap, p.x, p.z) + body * 0.7 }
+    p = v3(p.x, p.y.min(top - 0.03 - len * 0.1).max(foot), p.z)
+    put_pos(mut fish, b, p)
+    fish[b + F_VX] = v.x
+    fish[b + F_VY] = v.y
+    fish[b + F_VZ] = v.z
+
+    // The body leans into turns a little.
+    let lean = 0.0 - fish[b + F_BEND] * 0.16
+    let right = v3(0.0 - yaw.sin(), 0.0, yaw.cos())
+    fish[b + F_UX] = right.x * lean
+    fish[b + F_UY] = 1.0
+    fish[b + F_UZ] = right.z * lean
+
+    // Tail beat follows speed at a constant stride length; effort sets the amplitude.
+    let effort = ((aim - before) / (burst + 0.01) * 2.2 + spd / (burst + 0.01) + fish[b + F_BEND].abs() * 0.4).clamp(0.0, 1.0)
+    let beat = (0.75 + 0.3 / len.max(0.3) + spd / (0.62 * len + 0.02)).min(11.0) * (if idle { 0.6 } else { 1.0 })
+    fish[b + F_PHASE] = (fish[b + F_PHASE] + std.f64.TAU * beat * dt).rem_euclid(std.f64.TAU * 64.0)
+    fish[b + F_AMP] = ease(fish[b + F_AMP], 0.12 + 0.88 * effort, 5.0, dt)
+    let spread = if state == ST_CHASE || state == ST_HUNT { 1.0 } else if state == ST_FLEE { 0.15 } else { 0.85 - 0.5 * ramp(spd / (burst + 0.01), 0.1, 0.7) }
+    fish[b + F_FIN] = ease(fish[b + F_FIN], spread * (0.35 + 0.65 * fish[b + F_HEALTH]) * (1.0 - 0.45 * fish[b + F_STRESS]), 3.0, dt)
+}
+
+/// A dead animal rolls over and settles.
+pub fn step_dead(mut w: [f64], mut fish: [f64], sp: [f64], hmap: [f32], i: u64, dt: f64) {
+    let b = i * F_STRIDE
+    let s = fish[b + F_SP].to_u64()
+    let len = sp[s * SP_STRIDE + SP_LEN] * fish[b + F_SIZE]
+    let p = pos(fish, b)
+    let floor = footing(w, hmap, p) + len * 0.08
+    let flow = current(w, p)
+    if p.y > floor + 0.02 {
+        p = v3(p.x + flow.x * dt * 0.5, (p.y - 0.18 * dt).max(floor), p.z + flow.z * dt * 0.5)
+    }
+    put_pos(mut fish, b, p)
+    let yaw = fish[b + F_YAW]
+    fish[b + F_UX] = ease(fish[b + F_UX], 0.0 - yaw.sin(), 0.8, dt)
+    fish[b + F_UY] = ease(fish[b + F_UY], 0.12, 0.8, dt)
+    fish[b + F_UZ] = ease(fish[b + F_UZ], yaw.cos(), 0.8, dt)
+    fish[b + F_PITCH] = ease(fish[b + F_PITCH], 0.0, 0.8, dt)
+    fish[b + F_AMP] = ease(fish[b + F_AMP], 0.0, 2.0, dt)
+    fish[b + F_FIN] = ease(fish[b + F_FIN], 0.1, 1.0, dt)
+    fish[b + F_SPD] = 0.0
+}

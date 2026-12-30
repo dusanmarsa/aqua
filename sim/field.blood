@@ -1,0 +1,84 @@
+/// The solid parts of the tank: a distance field around rocks and wood, and a height map of
+/// everything a bottom dweller can stand on.
+namespace aqua
+
+/// One distance grid sample; outside the grid counts as open water.
+priv fn cell(w: [f64], grid: [f32], ix: f64, iy: f64, iz: f64) -> f64 {
+    let nx = w[W_GNX]
+    let ny = w[W_GNY]
+    let nz = w[W_GNZ]
+    let x = ix.clamp(0.0, nx - 1.0).to_u64()
+    let y = iy.clamp(0.0, ny - 1.0).to_u64()
+    let z = iz.clamp(0.0, nz - 1.0).to_u64()
+    grid[(z * ny.to_u64() + y) * nx.to_u64() + x].to_f64()
+}
+
+/// Distance from `p` to the nearest hardscape surface (dm), trilinear; negative inside.
+pub fn solid(w: [f64], grid: [f32], p: V3) -> f64 {
+    let c = w[W_GCELL]
+    let fx = (p.x + w[W_TX]) / c - 0.5
+    let fy = p.y / c - 0.5
+    let fz = (p.z + w[W_TZ]) / c - 0.5
+    let x0 = fx.floor()
+    let y0 = fy.floor()
+    let z0 = fz.floor()
+    let tx = fx - x0
+    let ty = fy - y0
+    let tz = fz - z0
+    let a = cell(w, grid, x0, y0, z0) * (1.0 - tx) + cell(w, grid, x0 + 1.0, y0, z0) * tx
+    let b = cell(w, grid, x0, y0 + 1.0, z0) * (1.0 - tx) + cell(w, grid, x0 + 1.0, y0 + 1.0, z0) * tx
+    let d = cell(w, grid, x0, y0, z0 + 1.0) * (1.0 - tx) + cell(w, grid, x0 + 1.0, y0, z0 + 1.0) * tx
+    let e = cell(w, grid, x0, y0 + 1.0, z0 + 1.0) * (1.0 - tx) + cell(w, grid, x0 + 1.0, y0 + 1.0, z0 + 1.0) * tx
+    let lo = a * (1.0 - ty) + b * ty
+    let hi = d * (1.0 - ty) + e * ty
+    lo * (1.0 - tz) + hi * tz
+}
+
+/// The direction in which the distance to the hardscape grows fastest.
+pub fn away(w: [f64], grid: [f32], p: V3) -> V3 {
+    let h = w[W_GCELL]
+    let gx = solid(w, grid, v3(p.x + h, p.y, p.z)) - solid(w, grid, v3(p.x - h, p.y, p.z))
+    let gy = solid(w, grid, v3(p.x, p.y + h, p.z)) - solid(w, grid, v3(p.x, p.y - h, p.z))
+    let gz = solid(w, grid, v3(p.x, p.y, p.z + h)) - solid(w, grid, v3(p.x, p.y, p.z - h))
+    v3(gx, gy, gz).unit()
+}
+
+/// Height of the ground at (x, z), bilinear.
+pub fn ground(w: [f64], hmap: [f32], x: f64, z: f64) -> f64 {
+    let nx = w[W_HNX]
+    let nz = w[W_HNZ]
+    let fx = ((x + w[W_TX]) / (2.0 * w[W_TX]) * (nx - 1.0)).clamp(0.0, nx - 1.001)
+    let fz = ((z + w[W_TZ]) / (2.0 * w[W_TZ]) * (nz - 1.0)).clamp(0.0, nz - 1.001)
+    let x0 = fx.floor()
+    let z0 = fz.floor()
+    let tx = fx - x0
+    let tz = fz - z0
+    let row = nx.to_u64()
+    let i = z0.to_u64() * row + x0.to_u64()
+    let a = hmap[i].to_f64() * (1.0 - tx) + hmap[i + 1].to_f64() * tx
+    let b = hmap[i + row].to_f64() * (1.0 - tx) + hmap[i + row + 1].to_f64() * tx
+    a * (1.0 - tz) + b * tz
+}
+
+/// Height of the bare substrate at (x, z). The second half of the height map leaves hardscape out.
+pub fn sand(w: [f64], hmap: [f32], x: f64, z: f64) -> f64 {
+    let n = w[W_HNX].to_u64() * w[W_HNZ].to_u64()
+    ground(w, hmap[n..], x, z)
+}
+
+/// What an animal at `p` stands on: the hardscape top, or the substrate when that top is overhead.
+pub fn footing(w: [f64], hmap: [f32], p: V3) -> f64 {
+    let g = ground(w, hmap, p.x, p.z)
+    if g > p.y + 0.45 { sand(w, hmap, p.x, p.z) } else { g }
+}
+
+/// The upward normal of the ground at (x, z).
+pub fn ground_normal(w: [f64], hmap: [f32], x: f64, z: f64) -> V3 {
+    let h = 0.12
+    let dx = ground(w, hmap, x + h, z) - ground(w, hmap, x - h, z)
+    let dz = ground(w, hmap, x, z + h) - ground(w, hmap, x, z - h)
+    v3(0.0 - dx, 2.0 * h, 0.0 - dz).unit()
+}
+
+/// Height of the water surface right now (dm).
+pub fn surface(w: [f64]) -> f64 { w[W_TY] * w[W_LEVEL] }

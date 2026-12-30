@@ -1,0 +1,525 @@
+/// Water chemistry, plants, algae, and the slow side of animal life. Concentrations are mg/L and
+/// time is in hours. Rates are simplified from aquaculture and aquarium literature; see
+/// `docs/MODEL.md` for the assumptions.
+namespace aqua
+
+/// Oxygen saturation of fresh water at sea level (mg/L).
+pub fn oxygen_saturation(t: f64) -> f64 { 14.652 - 0.41022 * t + 0.007991 * t * t - 0.000077774 * t * t * t }
+
+/// The share of total ammonia that is toxic NH3 at this pH and temperature (Emerson et al.).
+pub fn toxic_share(ph: f64, t: f64) -> f64 {
+    let pka = 0.09018 + 2729.92 / (t + 273.15)
+    1.0 / (1.0 + 10.0f64.pow(pka - ph))
+}
+
+/// pH from carbonate hardness (dKH) and dissolved CO2 (mg/L).
+pub fn ph_of(kh: f64, co2: f64) -> f64 { (7.0 + (3.0 * kh.max(0.05) / co2.max(0.2)).log10()).clamp(4.5, 9.2) }
+
+/// Metabolic speed-up with temperature, 1 at 25 C.
+priv fn warmth(t: f64) -> f64 { 2.0f64.pow((t - 25.0) / 10.0) }
+
+/// How far `x` lies outside [lo, hi], scaled so that `soft` beyond the edge counts as 1.
+priv fn beyond(x: f64, lo: f64, hi: f64, soft: f64) -> f64 { ((lo - x).max(x - hi) / soft).clamp(0.0, 1.5) }
+
+pub fn refresh_derived(mut w: [f64]) {
+    w[W_O2SAT] = oxygen_saturation(w[W_TEMP])
+    w[W_PH] = ph_of(w[W_KH] * (1.0 - 0.25 * w[W_TANNIN]), w[W_CO2])
+    w[W_NH3] = w[W_TAN] * toxic_share(w[W_PH], w[W_TEMP])
+}
+
+priv fn step_light(mut w: [f64]) {
+    let lit = 1.0
+    if w[W_AUTOLIGHT] > 0.5 {
+        let h = w[W_HOUR]
+        lit = ramp(h, w[W_DAWN], w[W_DAWN] + 0.5) * (1.0 - ramp(h, w[W_DUSK] - 0.5, w[W_DUSK]))
+    }
+    w[W_LIGHTNOW] = lit * w[W_LIGHT]
+}
+
+/// Plants grow at the pace of their scarcest need; taller neighbours and floating plants shade them.
+priv fn step_plants(mut w: [f64], mut plants: [f64], ps: [f64], h: f64) {
+    let vol = w[W_VOL]
+    let n = plants.len() / P_STRIDE
+    let mass: f64 = 0.0
+    let cover: f64 = 0.0
+    let oxygen: f64 = 0.0
+    let took_n: f64 = 0.0
+    let took_p: f64 = 0.0
+    let took_fe: f64 = 0.0
+    let took_c: f64 = 0.0
+    let heat = warmth(w[W_TEMP])
+    for i in 0..n {
+        let b = i * P_STRIDE
+        if plants[b + P_ALIVE] < 0.5 { continue }
+        let k = plants[b + P_KIND].to_u64() * PS_STRIDE
+        let size = plants[b + P_SIZE]
+        let full = plants[b + P_SCALE]
+        let tall = ps[k + PS_HEIGHT] * size
+        let floats = ps[k + PS_FLOAT] > 0.5
+        let shade: f64 = if floats { 0.0 } else { w[W_COVER] * 0.75 }
+        for j in 0..n {
+            let c = j * P_STRIDE
+            if j == i || plants[c + P_ALIVE] < 0.5 { continue }
+            let m = plants[c + P_KIND].to_u64() * PS_STRIDE
+            if ps[m + PS_FLOAT] > 0.5 { continue }
+            let above = ps[m + PS_HEIGHT] * plants[c + P_SIZE] - tall
+            if above <= 0.05 { continue }
+            let dx = plants[c + P_X] - plants[b + P_X]
+            let dz = plants[c + P_Z] - plants[b + P_Z]
+            let reach = ps[m + PS_RADIUS] * plants[c + P_SIZE] + ps[k + PS_RADIUS] * size * 0.5
+            let r = (dx * dx + dz * dz).sqrt()
+            if r < reach { shade += (1.0 - r / reach) * ramp(above, 0.0, 1.5) * 0.45 }
+        }
+        // Lamp light fades with depth and with murky water.
+        let depth = if floats { 0.0 } else { (w[W_TY] - plants[b + P_Y] - tall).max(0.0) }
+        let clear = (0.0 - depth * (0.09 + 0.35 * w[W_TURB] + 0.12 * w[W_TANNIN])).exp()
+        let light = w[W_LIGHTNOW] * clear * (1.0 - shade.min(0.92))
+        plants[b + P_LIGHT] = light
+        // Rooted plants also feed from a nutrient-rich substrate.
+        let root = ps[k + PS_ROOT] * w[W_SOILN]
+        let nit = w[W_TAN] + w[W_NO3] + root * 12.0
+        let fl = light / (light + ps[k + PS_IK]) * (1.0 + ps[k + PS_IK])
+        let fc = if floats { 1.0 } else { w[W_CO2] / (w[W_CO2] + ps[k + PS_KC]) * 1.25 }
+        let fnn = nit / (nit + 0.6)
+        let fp = (w[W_PO4] + root * 0.5) / (w[W_PO4] + root * 0.5 + 0.06)
+        let ff = (w[W_FE] + root * 0.3) / (w[W_FE] + root * 0.3 + 0.03)
+        let least = fl.min(fc).min(fnn).min(fp).min(ff)
+        // Report what holds the plant back by day; darkness at night is not a shortage.
+        if w[W_LIGHTNOW] > 0.2 {
+            plants[b + P_LIMIT] = if least > 0.72 { 0.0 } else if least == fl { 1.0 } else if least == fc { 2.0 } else if least == fnn { 3.0 } else if least == fp { 4.0 } else { 5.0 }
+        }
+        let room = (1.0 - size / (full * 1.15)).max(0.0)
+        let dry = ps[k + PS_MASS] * size * size
+        // `GROWTH` is a daily figure earned during roughly ten lit hours; upkeep runs all day.
+        let gross = ps[k + PS_GROWTH] / 10.0 * least.min(1.0) * heat * plants[b + P_HEALTH]
+        let upkeep = ps[k + PS_GROWTH] / 24.0 * 0.22 * heat
+        let grow = gross * room - upkeep * 0.35
+        plants[b + P_RATE] = ease(plants[b + P_RATE], gross * room * 10.0, 0.4, h)
+        let next = (size * (1.0 + grow * h * 0.5)).clamp(0.04, full * 1.15)
+        plants[b + P_SIZE] = next
+        let gained = (gross * room * h * dry).max(0.0)
+        // Photosynthesis continues in a full grown plant even when it no longer spreads.
+        let fixed = gross * (0.35 + 0.65 * room) * dry
+        let spent = upkeep * dry
+        oxygen += (fixed - spent) * 1100.0
+        took_c += (fixed - spent) * 1450.0 * h
+        let from_water = 1.0 - ps[k + PS_ROOT] * w[W_SOIL] * 0.7
+        took_n += gained * 30.0 * from_water
+        took_p += gained * 3.5 * from_water
+        took_fe += gained * 0.6 * from_water
+        w[W_SOILN] = (w[W_SOILN] - gained * ps[k + PS_ROOT] * w[W_SOIL] * 0.0012).max(0.0)
+        // Health follows whether the plant can pay for its upkeep over a day.
+        let balance = if w[W_LIGHTNOW] > 0.2 { ramp(least, 0.12, 0.4) } else { plants[b + P_HEALTH] }
+        let sour = beyond(w[W_TEMP], 16.0, 31.0, 4.0)
+        plants[b + P_HEALTH] = (plants[b + P_HEALTH] + ((balance - plants[b + P_HEALTH]) * 0.012 - sour * 0.01) * h).clamp(0.0, 1.0)
+        if plants[b + P_HEALTH] < 0.25 {
+            // Melting leaves return their nitrogen to the water.
+            let lost = size * 0.004 * h
+            plants[b + P_SIZE] = (size - lost).max(0.03)
+            w[W_DETRITUS] = w[W_DETRITUS] + ps[k + PS_MASS] * 2.0 * size * lost * 30.0
+            if plants[b + P_SIZE] <= 0.05 && plants[b + P_HEALTH] < 0.06 { plants[b + P_ALIVE] = 0.0 }
+        }
+        plants[b + P_AGE] = plants[b + P_AGE] + h / 24.0
+        mass += dry
+        if floats {
+            let r = ps[k + PS_RADIUS] * size
+            cover += std.f64.PI * r * r * 0.8
+        }
+    }
+    let area = 4.0 * w[W_TX] * w[W_TZ]
+    w[W_COVER] = (cover / area).min(0.95)
+    w[W_PLANTMASS] = mass
+    w[W_PLANTO2] = oxygen
+    w[W_O2] = (w[W_O2] + oxygen * h / vol).max(0.0)
+    w[W_CO2] = (w[W_CO2] - took_c / vol).max(0.3)
+    // Ammonia is the easier nitrogen source, so it goes first.
+    let nh = (took_n / vol).min(w[W_TAN] * 0.6)
+    w[W_TAN] = w[W_TAN] - nh
+    w[W_NO3] = (w[W_NO3] - (took_n / vol - nh)).max(0.0)
+    w[W_PO4] = (w[W_PO4] - took_p / vol).max(0.0)
+    w[W_FE] = (w[W_FE] - took_fe / vol).max(0.0)
+}
+
+priv fn step_bacteria(mut w: [f64], h: f64) {
+    let vol = w[W_VOL]
+    let heat = warmth(w[W_TEMP])
+    let flow = w[W_FILTER] * (1.0 - 0.75 * w[W_CLOG])
+    let air = w[W_O2] / (w[W_O2] + 1.2)
+    let kh = w[W_KH] / (w[W_KH] + 0.4)
+    // Contact with the filter and with surfaces in the tank.
+    let reach = 0.18 + 0.82 * ramp(flow, 0.0, 0.35)
+    let ma = w[W_TAN] / (w[W_TAN] + 0.35)
+    let mn = w[W_NO2] / (w[W_NO2] + 0.35)
+    let a = (w[W_AOB] * ma * air * kh * heat * reach * h / vol).min(w[W_TAN] * 0.9)
+    let b = (w[W_NOB] * mn * air * heat * reach * h / vol).min(w[W_NO2] * 0.9)
+    w[W_TAN] = w[W_TAN] - a
+    w[W_NO2] = w[W_NO2] + a - b
+    w[W_NO3] = w[W_NO3] + b
+    w[W_O2] = (w[W_O2] - a * 3.4 - b * 1.1).max(0.0)
+    w[W_KH] = (w[W_KH] - a * 7.14 / 17.86).max(0.0)
+    // Colonies double in one to two days when fed, and shrink slowly when starved.
+    let cap = vol * 0.12 * (0.25 + 0.75 * w[W_FILTER])
+    let ga = 0.030 * ma * air * heat * (1.0 - w[W_AOB] / cap).max(0.0) - 0.0035
+    let gb = 0.022 * mn * air * heat * (1.0 - w[W_NOB] / cap).max(0.0) - 0.0030
+    w[W_AOB] = (w[W_AOB] * (1.0 + ga * h)).max(0.004)
+    w[W_NOB] = (w[W_NOB] * (1.0 + gb * h)).max(0.003)
+    // Mineralisation: detritus decays to ammonia and phosphate, using oxygen.
+    let rot = (w[W_DETRITUS] * 0.012 * heat * h).min(w[W_DETRITUS])
+    w[W_DETRITUS] = w[W_DETRITUS] - rot
+    w[W_TAN] = w[W_TAN] + rot / vol
+    w[W_PO4] = w[W_PO4] + rot * 0.12 / vol
+    w[W_FE] = w[W_FE] + rot * 0.004 / vol
+    w[W_O2] = (w[W_O2] - rot * 9.0 / vol).max(0.0)
+    w[W_CO2] = w[W_CO2] + rot * 11.0 / vol
+    // The filter traps debris until it clogs.
+    let caught = w[W_DETRITUS] * 0.02 * flow * h
+    w[W_CLOG] = (w[W_CLOG] + caught / (vol * 14.0) + 0.00012 * w[W_FILTER] * h).min(1.0)
+    let murk = ramp(w[W_DETRITUS] / vol, 0.15, 3.0) * 0.8 + ramp(w[W_TAN], 0.8, 4.0) * 0.25
+    w[W_TURB] = ease(w[W_TURB], murk.min(1.0), if murk > w[W_TURB] { 0.06 } else { 0.02 + 0.12 * flow }, h)
+}
+
+priv fn step_water(mut w: [f64], h: f64) {
+    let vol = w[W_VOL]
+    let flow = w[W_FILTER] * (1.0 - 0.75 * w[W_CLOG])
+    // Gas exchange through the surface; floating plants cover part of it.
+    let swap = (0.10 + 0.55 * flow + 0.75 * w[W_AIR]) * (1.0 - 0.45 * w[W_COVER])
+    w[W_O2] = ease(w[W_O2], oxygen_saturation(w[W_TEMP]), swap, h)
+    // Oversaturated oxygen escapes as bubbles.
+    let most = oxygen_saturation(w[W_TEMP]) * 1.45
+    if w[W_O2] > most { w[W_O2] = most }
+    w[W_CO2] = ease(w[W_CO2], 2.6, swap * 0.9, h) + w[W_CO2INJ] * ramp(w[W_LIGHTNOW], 0.05, 0.2) * 14.0 * h
+    // Heat leaks to the room; the thermostat holds the target with a limited heater.
+    let t = ease(w[W_TEMP], w[W_TROOM], 0.045, h)
+    let gap = w[W_TSET] - t
+    w[W_TEMP] = t + gap.clamp(0.0 - 0.7 * h, 0.9 * h)
+    // Tannins leach from wood and are slowly broken down.
+    w[W_TANNIN] = (w[W_TANNIN] + (w[W_WOOD] * 0.0009 - w[W_TANNIN] * 0.0035) * h).clamp(0.0, 1.0)
+    // Active soil pulls carbonate hardness down towards a soft, slightly acidic range.
+    if w[W_SOIL] > 0.5 { w[W_KH] = w[W_KH] + (3.0 - w[W_KH]).min(0.0) * 0.004 * h }
+    let _ = vol
+}
+
+priv fn step_algae(mut w: [f64], graze: f64, h: f64) {
+    let food = w[W_NO3] / (w[W_NO3] + 12.0) * 0.6 + w[W_PO4] / (w[W_PO4] + 0.5) * 0.4 + w[W_TAN] / (w[W_TAN] + 0.4) * 0.3
+    let rival = 1.0 - 0.7 * ramp(w[W_PLANTMASS] / w[W_VOL], 0.0, 0.25)
+    let g = 0.0085 * w[W_LIGHTNOW] * food * rival * warmth(w[W_TEMP])
+    let bite = graze / (w[W_TX] * w[W_TZ] * 8.0)
+    let a = w[W_ALGGLASS]
+    let s = w[W_ALGSURF]
+    w[W_ALGGLASS] = (a + (g * (a + 0.03) * (1.0 - a) * 4.0 - bite * 0.4 * a / (a + 0.05) - 0.0006 * a) * h).clamp(0.0, 1.0)
+    w[W_ALGSURF] = (s + (g * (s + 0.03) * (1.0 - s) * 4.0 - bite * 0.6 * s / (s + 0.05) - 0.0006 * s) * h).clamp(0.0, 1.0)
+}
+
+/// Stress wanted by one animal's surroundings, and the largest cause.
+priv fn strain(w: [f64], fish: [f64], sp: [f64], i: u64) -> (f64, u64) {
+    let b = i * F_STRIDE
+    let sb = fish[b + F_SP].to_u64() * SP_STRIDE
+    let sens = sp[sb + SP_SENS]
+    let causes: [f64; 15] = [0.0; 15]
+    causes[CA_TEMP] = beyond(w[W_TEMP], sp[sb + SP_TLO], sp[sb + SP_THI], 4.0)
+    causes[CA_PH] = beyond(w[W_PH], sp[sb + SP_PLO], sp[sb + SP_PHI], 1.2) * 0.8
+    causes[CA_HARDNESS] = beyond(w[W_GH], sp[sb + SP_GLO], sp[sb + SP_GHI], 10.0) * 0.5
+    causes[CA_AMMONIA] = ramp(w[W_NH3], 0.008, 0.12 / sens) * 1.4
+    causes[CA_NITRITE] = ramp(w[W_NO2], 0.12, 2.2 / sens) * 1.2
+    causes[CA_NITRATE] = ramp(w[W_NO3], 14.0, 90.0 / sens) * 0.7
+    causes[CA_OXYGEN] = ramp(sp[sb + SP_O2LO] - w[W_O2], 0.0, 2.5) * (if sp[sb + SP_AIRBR] > 0.5 { 0.6 } else { 1.4 })
+    if sp[sb + SP_GROUP] > 1.5 { causes[CA_ALONE] = (1.0 - fish[b + F_MATES] / sp[sb + SP_GROUP]).clamp(0.0, 1.0) * 0.5 }
+    causes[CA_CROWDED] = ramp(w[W_CROWD], 90.0, 420.0) * 0.6
+    causes[CA_HARASSED] = ramp(fish[b + F_CHASED], 4.0, 45.0) * 0.8
+    causes[CA_HUNGER] = ramp(fish[b + F_HUNGER], 0.85, 1.0) * 0.35
+    causes[CA_ILLNESS] = fish[b + F_ILL] * 0.7
+    let total: f64 = 0.0
+    let worst: f64 = 0.06
+    let why: u64 = CA_NONE
+    for c in 0..15 {
+        total += causes[c]
+        if causes[c] > worst {
+            worst = causes[c]
+            why = c
+        }
+    }
+    // Shyer animals feel the same conditions more.
+    let felt = total * (1.15 - 0.3 * fish[b + F_BOLD])
+    (felt.min(1.0), why)
+}
+
+/// Puts a new animal into a free slot and returns its record, or `fish.len()` when full.
+pub fn spawn(mut w: [f64], mut fish: [f64], sp: [f64], s: u64, p: V3, size: f64) -> u64 {
+    for i in 0..fish.len() / F_STRIDE {
+        let b = i * F_STRIDE
+        if fish[b + F_ALIVE] != 0.0 { continue }
+        for k in 0..F_STRIDE { fish[b + k] = 0.0 }
+        fish[b + F_ALIVE] = 1.0
+        fish[b + F_ID] = w[W_NEXTID]
+        w[W_NEXTID] = w[W_NEXTID] + 1.0
+        fish[b + F_SP] = s.to_f64()
+        put_pos(mut fish, b, p)
+        fish[b + F_GX] = p.x
+        fish[b + F_GY] = p.y
+        fish[b + F_GZ] = p.z
+        fish[b + F_YAW] = between(mut w, 0.0 - 3.1, 3.1)
+        fish[b + F_UY] = 1.0
+        fish[b + F_PHASE] = between(mut w, 0.0, 100.0)
+        fish[b + F_FIN] = 0.6
+        fish[b + F_HUNGER] = between(mut w, 0.15, 0.4)
+        fish[b + F_HEALTH] = between(mut w, 0.9, 1.0)
+        fish[b + F_STRESS] = 0.12
+        let life = sp[s * SP_STRIDE + SP_LIFE]
+        fish[b + F_AGE] = if size < 0.5 { 0.0 } else { life * between(mut w, 0.12, 0.35) }
+        fish[b + F_SIZE] = size
+        fish[b + F_SEX] = if rnd(mut w) < 0.5 { 0.0 } else { 1.0 }
+        fish[b + F_BOLD] = between(mut w, 0.1, 1.0)
+        fish[b + F_ACTIVE] = between(mut w, 0.0, 1.0)
+        fish[b + F_SOCIAL] = between(mut w, 0.2, 1.0)
+        fish[b + F_SEED] = rnd(mut w)
+        fish[b + F_HX] = p.x
+        fish[b + F_HY] = p.y
+        fish[b + F_HZ] = p.z
+        fish[b + F_COOL] = between(mut w, 5.0, 30.0)
+        fish[b + F_SURF] = if sp[s * SP_STRIDE + SP_MODE] > 2.5 { SF_NONE.to_f64() } else { 0.0 }
+        if sp[s * SP_STRIDE + SP_MODE] > 2.5 {
+            // Clinging animals first swim down to the ground: HX holds the surface they aim for.
+            fish[b + F_HX] = SF_FLOOR.to_f64()
+            fish[b + F_GY] = 0.8
+            fish[b + F_TIMER] = 0.0 - 6.0
+        }
+        return b
+    }
+    fish.len()
+}
+
+priv fn step_animals(mut w: [f64], mut fish: [f64], mut ev: [f64], sp: [f64], h: f64, skip: bool) -> f64 {
+    let vol = w[W_VOL]
+    let heat = warmth(w[W_TEMP])
+    let n = fish.len() / F_STRIDE
+    let graze: f64 = 0.0
+    let load: f64 = 0.0
+    let nf: f64 = 0.0
+    let ni: f64 = 0.0
+    let counts: [f64; 32] = [0.0; 32]
+    let males: [f64; 32] = [0.0; 32]
+    for i in 0..n {
+        let b = i * F_STRIDE
+        if fish[b + F_ALIVE] == 1.0 {
+            let s = fish[b + F_SP].to_u64()
+            counts[s] = counts[s] + 1.0
+            if fish[b + F_SEX] > 0.5 && fish[b + F_SIZE] > 0.6 { males[s] = males[s] + 1.0 }
+        }
+    }
+    for i in 0..n {
+        let b = i * F_STRIDE
+        let state = fish[b + F_ALIVE]
+        if state == 0.0 { continue }
+        let s = fish[b + F_SP].to_u64()
+        let sb = s * SP_STRIDE
+        let mass = body_mass(fish, sp, i)
+        if state == 2.0 {
+            // A body decays over about three days, releasing its nitrogen.
+            let part = (h / 72.0).min(1.0)
+            w[W_DETRITUS] = w[W_DETRITUS] + mass * 25.0 * part
+            fish[b + F_DEADT] = fish[b + F_DEADT] + h
+            if fish[b + F_DEADT] > 72.0 { fish[b + F_ALIVE] = 0.0 }
+            continue
+        }
+        let finned = sp[sb + SP_FISH] > 0.5
+        load += mass
+        if finned { nf += 1.0 } else { ni += 1.0 }
+        fish[b + F_MATES] = counts[s]
+        let life = sp[sb + SP_LIFE]
+        fish[b + F_AGE] = fish[b + F_AGE] + h / 24.0
+
+        // Breathing and excretion. Small animals burn more per gram.
+        let burn = 0.42 * mass * mass.max(0.05).pow(0.0 - 0.2) * heat * (if finned { 1.0 } else { 0.35 })
+        w[W_O2] = (w[W_O2] - burn * h / vol).max(0.0)
+        w[W_CO2] = w[W_CO2] + burn * 1.2 * h / vol
+        let waste = (fish[b + F_GUT] * 0.09 * heat * h).min(fish[b + F_GUT])
+        fish[b + F_GUT] = fish[b + F_GUT] - waste
+        let basal = mass * 0.006 * heat * h
+        w[W_TAN] = w[W_TAN] + (waste * 0.72 + basal) / vol
+        w[W_DETRITUS] = w[W_DETRITUS] + waste * 0.28
+
+        // Appetite: full to empty in a day and a half; grazers live partly on algae.
+        fish[b + F_HUNGER] = (fish[b + F_HUNGER] + h / 38.0 * heat).min(1.0)
+        let algae = sp[sb + SP_EALGAE]
+        if algae > 0.05 {
+            let crop = (w[W_ALGGLASS] + w[W_ALGSURF]) * 0.5
+            let found = ramp(crop, 0.0, 0.12) * algae
+            let eat = (h / 26.0 * found).min(fish[b + F_HUNGER])
+            fish[b + F_HUNGER] = fish[b + F_HUNGER] - eat
+            graze += eat * mass.pow(0.75) * 0.05
+            // Biofilm keeps a baseline even in a clean tank.
+            if fish[b + F_HUNGER] > 0.72 { fish[b + F_HUNGER] = fish[b + F_HUNGER] - h / 40.0 * algae }
+        }
+
+        // Stress builds and fades over hours, never at once.
+        let (felt, why) = strain(w, fish, sp, i)
+        let rate = if felt > fish[b + F_STRESS] { 0.35 } else { 0.18 }
+        fish[b + F_STRESS] = ease(fish[b + F_STRESS], felt, rate, h).clamp(0.0, 1.0)
+        fish[b + F_CAUSE] = why.to_f64()
+        let stress = fish[b + F_STRESS]
+        let old = ramp(fish[b + F_AGE] / life, 0.85, 1.35)
+        // Illness strikes stressed animals and clears when conditions are good.
+        if fish[b + F_ILL] <= 0.0 {
+            if stress > 0.4 && rnd(mut w) < (stress - 0.4) * 0.012 * h {
+                fish[b + F_ILL] = 0.08
+                emit(mut w, mut ev, EV_ILL, fish[b + F_SP], fish[b + F_ID], why.to_f64())
+            }
+        } else {
+            let course = if stress - fish[b + F_ILL] * 0.7 > 0.22 { 0.006 } else { 0.0 - 0.012 }
+            fish[b + F_ILL] = (fish[b + F_ILL] + course * h).clamp(0.0, 1.0)
+        }
+        let harm = ramp(stress, 0.5, 1.0) * 0.016 + fish[b + F_ILL] * 0.007 + old * 0.002
+        let acute = ramp(w[W_NH3], 0.15, 1.2) * 0.08 + ramp(1.8 - w[W_O2], 0.0, 1.6) * (if sp[sb + SP_AIRBR] > 0.5 { 0.03 } else { 0.35 }) + beyond(w[W_TEMP], sp[sb + SP_TLO] - 5.0, sp[sb + SP_THI] + 4.0, 4.0) * 0.1
+        let starve = if fish[b + F_HUNGER] >= 0.999 { 0.0022 } else { 0.0 }
+        let heal = if stress < 0.35 && fish[b + F_HUNGER] < 0.9 { 0.006 * (1.0 - old) } else { 0.0 }
+        fish[b + F_HEALTH] = (fish[b + F_HEALTH] + (heal - harm - acute - starve) * h).clamp(0.0, 1.0)
+
+        // Growth towards adult size.
+        if fish[b + F_SIZE] < 1.0 && fish[b + F_HUNGER] < 0.8 {
+            let pace = 3.2 / (life * 0.22) * fish[b + F_HEALTH] * heat
+            fish[b + F_SIZE] = (fish[b + F_SIZE] + (1.0 - fish[b + F_SIZE]) * pace * h / 24.0).min(1.0)
+        }
+
+        // Breeding needs adults of both sexes in good condition, and room to grow.
+        let breed = sp[sb + SP_BREED]
+        if breed > 0.5 && fish[b + F_SEX] < 0.5 && fish[b + F_SIZE] > 0.75 && males[s] > 0.5 {
+            let fit = stress < 0.3 && fish[b + F_HEALTH] > 0.7 && fish[b + F_HUNGER] < 0.75
+            if fit { fish[b + F_BROOD] = fish[b + F_BROOD] + h / 24.0 }
+            if fish[b + F_BROOD] > 28.0 {
+                fish[b + F_BROOD] = 0.0
+                let space = (1.0 - counts[s] / 40.0).max(0.0)
+                let litter = (between(mut w, 2.0, 6.0) * space + rnd(mut w)).to_u64()
+                for _k in 0..litter {
+                    let q = v3(fish[b + F_X] + between(mut w, 0.0 - 0.2, 0.2), fish[b + F_Y], fish[b + F_Z] + between(mut w, 0.0 - 0.2, 0.2))
+                    let _ = spawn(mut w, mut fish, sp, s, q, 0.24)
+                    counts[s] = counts[s] + 1.0
+                }
+                if litter > 0 { emit(mut w, mut ev, EV_BIRTH, s.to_f64(), fish[b + F_ID], litter.to_f64()) }
+            }
+        }
+
+        // While time is skipped nobody swims, so hunting is settled by chance instead.
+        if skip && fish[b + F_SIZE] < 0.99 {
+            for j in 0..n {
+                let c = j * F_STRIDE
+                if fish[c + F_ALIVE] != 1.0 || j == i { continue }
+                let tb = fish[c + F_SP].to_u64() * SP_STRIDE
+                let fits = sp[tb + SP_GAPE] * fish[c + F_SIZE] >= sp[sb + SP_LEN] * fish[b + F_SIZE]
+                if fits && fish[c + F_SP] != fish[b + F_SP] && fish[c + F_HUNGER] > 0.5 && rnd(mut w) < 0.004 * h {
+                    emit(mut w, mut ev, EV_EATEN, fish[b + F_SP], fish[b + F_ID], fish[c + F_SP])
+                    fish[c + F_HUNGER] = (fish[c + F_HUNGER] - 0.3).max(0.0)
+                    fish[b + F_ALIVE] = 0.0
+                    break
+                }
+            }
+        }
+        if fish[b + F_ALIVE] == 1.0 && fish[b + F_HEALTH] <= 0.0 {
+            fish[b + F_ALIVE] = 2.0
+            fish[b + F_STATE] = ST_DEAD.to_f64()
+            fish[b + F_DEADT] = 0.0
+            let cause = if old > 0.4 && stress < 0.5 { CA_AGE } else if fish[b + F_ILL] > 0.3 { CA_ILLNESS } else { why }
+            fish[b + F_CAUSE] = cause.to_f64()
+            emit(mut w, mut ev, EV_DEATH, fish[b + F_SP], fish[b + F_ID], cause.to_f64())
+        }
+    }
+    w[W_CROWD] = load / vol * 100.0
+    w[W_NFISH] = nf
+    w[W_NINV] = ni
+    graze
+}
+
+/// The automatic feeder serves a measured ration at 9:30 and 18:00.
+priv fn step_feeder(mut w: [f64], mut fish: [f64], sp: [f64], skip: bool, before: f64) {
+    if w[W_AUTOFEED] < 0.5 { return }
+    let now = w[W_HOUR]
+    let due = (before < 9.5 && now >= 9.5) || (before < 18.0 && now >= 18.0)
+    if !due { return }
+    w[W_LASTFEED] = w[W_AGE]
+    if !skip {
+        w[W_FEEDDUE] = 1.0
+        return
+    }
+    for i in 0..fish.len() / F_STRIDE {
+        let b = i * F_STRIDE
+        if fish[b + F_ALIVE] != 1.0 { continue }
+        let meal = fish[b + F_HUNGER] * 0.8
+        fish[b + F_HUNGER] = fish[b + F_HUNGER] - meal
+        let nitrogen = meal * 2.1 * body_mass(fish, sp, i)
+        fish[b + F_GUT] = fish[b + F_GUT] + nitrogen * 0.85
+        // A little always gets away.
+        w[W_DETRITUS] = w[W_DETRITUS] + nitrogen * 0.2
+    }
+}
+
+/// Uneaten food softens and turns into detritus over about half a day.
+priv fn rot_food(mut w: [f64], mut food: [f64], h: f64) {
+    for i in 0..food.len() / FD_STRIDE {
+        let b = i * FD_STRIDE
+        let kind = food[b + FD_KIND].to_u64()
+        if kind == 0 || (kind == 5 && food[b + FD_AGE] < 7200.0) { continue }
+        let loss = (food[b + FD_MASS0] * h / 11.0).min(food[b + FD_MASS])
+        food[b + FD_MASS] = food[b + FD_MASS] - loss
+        w[W_DETRITUS] = w[W_DETRITUS] + loss
+    }
+}
+
+/// Advances the slow processes by `hours`, in steps short enough to stay stable at any speed.
+pub fn step_eco(mut w: [f64], mut fish: [f64], mut plants: [f64], mut food: [f64], mut ev: [f64], sp: [f64], ps: [f64], hours: f64, skip: bool) {
+    let left = hours
+    while left > 0.000001 {
+        let h = left.min(0.05)
+        left -= h
+        let before = w[W_HOUR]
+        w[W_HOUR] = (before + h).rem_euclid(24.0)
+        w[W_AGE] = w[W_AGE] + h
+        step_light(mut w)
+        step_feeder(mut w, mut fish, sp, skip, before)
+        rot_food(mut w, mut food, h)
+        step_plants(mut w, mut plants, ps, h)
+        let graze = step_animals(mut w, mut fish, mut ev, sp, h, skip)
+        step_bacteria(mut w, h)
+        step_algae(mut w, graze, h)
+        step_water(mut w, h)
+        refresh_derived(mut w)
+    }
+}
+
+/// Mixes `share` of new water into the tank.
+pub fn dilute(mut w: [f64], share: f64) {
+    let k = 1.0 - share
+    for i in W_TAN..W_FE + 1 { w[i] = w[i] * k }
+    w[W_NO3] = w[W_NO3] + w[W_WCNO3] * share
+    w[W_KH] = w[W_KH] * k + w[W_WCKH] * share
+    w[W_GH] = w[W_GH] * k + w[W_WCGH] * share
+    w[W_TEMP] = w[W_TEMP] * k + w[W_WCTEMP] * share
+    w[W_CO2] = w[W_CO2] * k + 4.0 * share
+    w[W_O2] = w[W_O2] * k + 8.0 * share
+    w[W_TURB] = w[W_TURB] * k
+    w[W_TANNIN] = w[W_TANNIN] * k
+    w[W_DETRITUS] = w[W_DETRITUS] * (1.0 - share * 0.35)
+    refresh_derived(mut w)
+}
+
+/// The visible part of a water change: the level falls, then fresh water pours in and mixes.
+pub fn step_water_change(mut w: [f64], mut ev: [f64], dt: f64) {
+    let phase = w[W_WCPHASE].to_u64()
+    if phase == 0 { return }
+    let frac = w[W_WCFRAC].clamp(0.05, 0.8)
+    let rate = 0.035 * dt
+    if phase == 1 {
+        w[W_LEVEL] = w[W_LEVEL] - rate
+        if w[W_LEVEL] <= 1.0 - frac {
+            w[W_LEVEL] = 1.0 - frac
+            w[W_WCPHASE] = 2.0
+        }
+    } else {
+        let before = w[W_LEVEL]
+        let after = (before + rate).min(1.0)
+        w[W_LEVEL] = after
+        dilute(mut w, (after - before) / after)
+        if after >= 1.0 {
+            w[W_WCPHASE] = 0.0
+            emit(mut w, mut ev, EV_WATERDONE, 0.0, 0.0, frac)
+        }
+    }
+}

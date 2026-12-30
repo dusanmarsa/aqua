@@ -1,0 +1,67 @@
+/// Small vector and random helpers for the simulation.
+namespace aqua
+
+/// A point or direction, in decimetres.
+@derive(Copy, Eq, Show)
+pub struct V3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub fn v3(x: f64, y: f64, z: f64) -> V3 { V3 { x, y, z } }
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn V3.scale(a: V3, k: f64) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+pub fn V3.dot(a: V3, b: V3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.len(a: V3) -> f64 { (a.x * a.x + a.y * a.y + a.z * a.z).sqrt() }
+
+/// The unit vector along `a`, or zero when `a` has no usable length.
+pub fn V3.unit(a: V3) -> V3 {
+    let l = a.len()
+    if l < 0.000001 { v3(0.0, 0.0, 0.0) } else { a.scale(1.0 / l) }
+}
+
+/// `a` shortened so it is no longer than `most`.
+pub fn V3.limit(a: V3, most: f64) -> V3 {
+    let l = a.len()
+    if l > most && l > 0.000001 { a.scale(most / l) } else { a }
+}
+
+/// Moves `x` towards `to`; `rate` is per second, so the result does not depend on the step size.
+pub fn ease(x: f64, to: f64, rate: f64, dt: f64) -> f64 { to + (x - to) * (0.0 - rate * dt).exp() }
+
+/// Wraps an angle into (-pi, pi].
+pub fn wrap_angle(a: f64) -> f64 {
+    let r = (a + std.f64.PI).rem_euclid(std.f64.TAU)
+    r - std.f64.PI
+}
+
+/// 0 below `lo`, 1 above `hi`, linear between.
+pub fn ramp(x: f64, lo: f64, hi: f64) -> f64 { ((x - lo) / (hi - lo)).clamp(0.0, 1.0) }
+
+/// The next uniform value in [0, 1). The state lives in the world table, so a saved tank replays.
+@overflow(wrap)
+pub fn rnd(mut w: [f64]) -> f64 {
+    let s: u64 = (w[W_RNG].to_u64() * 1_664_525 + 1_013_904_223) & 0xffff_ffff
+    w[W_RNG] = s.to_f64()
+    let t: u64 = (s ^ (s >> 15)) * 0x2c1b_3c6d & 0xffff_ffff
+    let u: u64 = (t ^ (t >> 13)) & 0xffff_ffff
+    u.to_f64() / 4_294_967_296.0
+}
+
+/// A uniform value in [lo, hi).
+pub fn between(mut w: [f64], lo: f64, hi: f64) -> f64 { lo + (hi - lo) * rnd(mut w) }
+
+/// Queues an event for the interface; the oldest are kept when the queue is full.
+pub fn emit(mut w: [f64], mut ev: [f64], kind: u64, sp: f64, id: f64, cause: f64) {
+    let n = w[W_EVN].to_u64()
+    if n < EV_MAX {
+        let b = n * EV_STRIDE
+        ev[b] = kind.to_f64()
+        ev[b + 1] = sp
+        ev[b + 2] = id
+        ev[b + 3] = cause
+        w[W_EVN] = (n + 1).to_f64()
+    }
+}

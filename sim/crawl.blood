@@ -1,0 +1,199 @@
+/// Animals that hold on to surfaces: suckermouth catfish, shrimp and snails.
+namespace aqua
+
+/// The direction out of a surface, into the water.
+priv fn normal_at(w: [f64], hmap: [f32], surf: u64, p: V3) -> V3 {
+    match surf {
+        SF_FRONT => v3(0.0, 0.0, 0.0 - 1.0),
+        SF_BACK => v3(0.0, 0.0, 1.0),
+        SF_LEFT => v3(1.0, 0.0, 0.0),
+        SF_RIGHT => v3(0.0 - 1.0, 0.0, 0.0),
+        _ => if footing(w, hmap, p) < ground(w, hmap, p.x, p.z) - 0.01 { v3(0.0, 1.0, 0.0) } else { ground_normal(w, hmap, p.x, p.z) },
+    }
+}
+
+/// `p` moved onto surface `surf`.
+priv fn snap(w: [f64], hmap: [f32], surf: u64, p: V3) -> V3 {
+    let e = 0.03
+    let mx = w[W_TX] - e
+    let mz = w[W_TZ] - e
+    let x = p.x.clamp(0.0 - mx, mx)
+    let z = p.z.clamp(0.0 - mz, mz)
+    let y = p.y.min(surface(w) - 0.12).max(ground(w, hmap, x, z) + 0.05)
+    match surf {
+        SF_FRONT => v3(x, y, mz),
+        SF_BACK => v3(x, y, 0.0 - mz),
+        SF_LEFT => v3(0.0 - mx, y, z),
+        SF_RIGHT => v3(mx, y, z),
+        _ => v3(x, footing(w, hmap, v3(x, p.y, z)), z),
+    }
+}
+
+/// The glass pane within reach of `p`, or `SF_NONE`.
+priv fn pane_near(w: [f64], p: V3) -> u64 {
+    let d = 0.16
+    if w[W_TX] - p.x < d {
+        SF_RIGHT
+    } else if p.x + w[W_TX] < d {
+        SF_LEFT
+    } else if p.z + w[W_TZ] < d {
+        SF_BACK
+    } else if w[W_TZ] - p.z < d {
+        SF_FRONT
+    } else {
+        SF_NONE
+    }
+}
+
+priv fn turn_to(mut fish: [f64], b: u64, f: V3) {
+    fish[b + F_YAW] = f.z.atan2(f.x)
+    fish[b + F_PITCH] = f.y.clamp(0.0 - 1.0, 1.0).asin()
+}
+
+pub fn step_crawler(mut w: [f64], mut fish: [f64], mut food: [f64], sp: [f64], grid: [f32], hmap: [f32], i: u64, dt: f64) {
+    let b = i * F_STRIDE
+    let s = fish[b + F_SP].to_u64()
+    let sb = s * SP_STRIDE
+    let mode = sp[sb + SP_MODE].to_u64()
+    let len = sp[sb + SP_LEN] * fish[b + F_SIZE]
+    let vigour = 0.35 + 0.65 * fish[b + F_HEALTH]
+    let p = v3(fish[b + F_X], fish[b + F_Y], fish[b + F_Z])
+    let fwd = heading(fish[b + F_YAW], fish[b + F_PITCH])
+    let up = v3(fish[b + F_UX], fish[b + F_UY], fish[b + F_UZ])
+    let surf = fish[b + F_SURF].to_u64()
+    fish[b + F_TIMER] = fish[b + F_TIMER] - dt
+    fish[b + F_BITE] = (fish[b + F_BITE] - dt).max(0.0)
+    fish[b + F_CHASED] = ease(fish[b + F_CHASED], 0.0, 0.02, dt)
+    let goal = v3(fish[b + F_GX], fish[b + F_GY], fish[b + F_GZ])
+
+    if surf == SF_NONE {
+        // Swimming from one surface to another.
+        let to = goal.sub(p)
+        let far = to.len()
+        let speed = sp[sb + SP_CRUISE] * vigour
+        let side = v3(0.0, 0.0, 0.0)
+        let here = solid(w, grid, p)
+        if here < 0.3 && far > 0.6 { side = away(w, grid, p).scale(1.4) }
+        let dir = to.unit().add(side).unit()
+        let f = fwd.add(dir.scale(6.0 * dt)).unit()
+        p = p.add(f.scale(speed * dt * ramp(far, 0.0 - 0.1, 0.5)))
+        p = p.add(dir.scale(speed * 0.35 * dt))
+        let k = fish[b + F_HX].to_u64()
+        turn_to(mut fish, b, f)
+        up = v3(ease(up.x, 0.0, 4.0, dt), ease(up.y, 1.0, 4.0, dt), ease(up.z, 0.0, 4.0, dt))
+        fish[b + F_PHASE] = (fish[b + F_PHASE] + std.f64.TAU * 5.0 * dt).rem_euclid(std.f64.TAU * 64.0)
+        fish[b + F_AMP] = ease(fish[b + F_AMP], 0.8, 5.0, dt)
+        fish[b + F_SPD] = speed
+        fish[b + F_STATE] = ST_EXPLORE.to_f64()
+        if far < 0.16 || fish[b + F_TIMER] < 0.0 - 12.0 {
+            fish[b + F_SURF] = k.to_f64()
+            fish[b + F_TIMER] = between(mut w, 2.0, 8.0)
+            set_goal_here(mut fish, b, p)
+        }
+        p = v3(p.x.clamp(0.05 - w[W_TX], w[W_TX] - 0.05), p.y.min(surface(w) - 0.08), p.z.clamp(0.05 - w[W_TZ], w[W_TZ] - 0.05))
+    } else {
+        let n = normal_at(w, hmap, surf, p)
+        let asleep = drowsy(w, sp, s) && fish[b + F_HUNGER] < 0.75
+        let foraging = false
+        if fish[b + F_HUNGER] > 0.1 && mode <= 4 {
+            let f = best_food(fish, food, sp, i)
+            if f < food.len() {
+                goal = v3(food[f + FD_X], food[f + FD_Y], food[f + FD_Z])
+                foraging = true
+                if goal.sub(p).len() < 0.12 + len * 0.55 {
+                    if fish[b + F_BITE] <= 0.0 { bite(mut fish, mut food, sp, i, f) }
+                    goal = p
+                } else if surf != SF_FLOOR && rnd(mut w) < 0.4 * dt {
+                    launch(mut fish, b, SF_FLOOR, goal)
+                }
+            }
+        }
+        if !foraging && fish[b + F_TIMER] <= 0.0 {
+            let u = rnd(mut w)
+            let still = if mode == 5 { 0.25 } else if asleep { 0.9 } else { 0.5 }
+            if u < still {
+                set_goal_here(mut fish, b, p)
+                goal = p
+                fish[b + F_TIMER] = between(mut w, 3.0, 14.0) * (if mode == 5 { 3.0 } else { 1.0 })
+            } else if u > 0.93 && mode != 5 && !asleep {
+                // Let go and swim to somewhere new.
+                let pick = (rnd(mut w) * 5.0).to_u64()
+                let q = v3(between(mut w, 0.3 - w[W_TX], w[W_TX] - 0.3), between(mut w, 0.8, surface(w) * 0.85), between(mut w, 0.3 - w[W_TZ], w[W_TZ] - 0.3))
+                let on = if mode == 4 { SF_FLOOR } else { pick }
+                launch(mut fish, b, on, snap(w, hmap, on, q))
+                goal = v3(fish[b + F_GX], fish[b + F_GY], fish[b + F_GZ])
+            } else {
+                let hop = between(mut w, 0.4, 2.6)
+                let q = v3(p.x + between(mut w, 0.0 - hop, hop), p.y + between(mut w, 0.0 - hop, hop), p.z + between(mut w, 0.0 - hop, hop))
+                goal = snap(w, hmap, surf, q)
+                fish[b + F_GX] = goal.x
+                fish[b + F_GY] = goal.y
+                fish[b + F_GZ] = goal.z
+                fish[b + F_TIMER] = between(mut w, 4.0, 12.0) * (if mode == 5 { 8.0 } else { 1.0 })
+            }
+        }
+        // Snails and grazers glide from the ground onto the glass and back.
+        if surf == SF_FLOOR && mode != 4 && !foraging {
+            let pane = pane_near(w, p)
+            if pane != SF_NONE && rnd(mut w) < 0.12 * dt {
+                fish[b + F_SURF] = pane.to_f64()
+                let q = v3(p.x, p.y + 1.5, p.z)
+                set_goal_here(mut fish, b, snap(w, hmap, pane, q))
+            }
+        }
+        if surf != SF_FLOOR && surf != SF_NONE && p.y < ground(w, hmap, p.x, p.z) + 0.08 && goal.y < p.y + 0.02 && rnd(mut w) < 0.3 * dt {
+            fish[b + F_SURF] = SF_FLOOR.to_f64()
+            set_goal_here(mut fish, b, snap(w, hmap, SF_FLOOR, v3(p.x * 0.8, 0.0, p.z * 0.8)))
+        }
+        if fish[b + F_SURF].to_u64() != SF_NONE {
+            let to = goal.sub(p)
+            let slide = to.sub(n.scale(to.dot(n)))
+            let far = slide.len()
+            let pace = match mode {
+                3 => 0.32 * sp[sb + SP_CRUISE],
+                4 => 0.26 * sp[sb + SP_CRUISE],
+                _ => sp[sb + SP_CRUISE],
+            }
+            let step = (w[W_TIME] * 1.7 + fish[b + F_SEED] * 60.0).sin()
+            let gait = if mode == 5 { 1.0 } else { ramp(step, 0.0 - 0.5, 0.4) }
+            let hurry = if foraging { 1.9 } else { 1.0 }
+            let aim = if far > 0.1 + len * 0.1 { pace * vigour * gait * hurry } else { 0.0 }
+            fish[b + F_SPD] = ease(fish[b + F_SPD], aim, 5.0, dt)
+            let spd = fish[b + F_SPD]
+            // Keep the body in the plane of the surface while turning towards the goal.
+            let flat = fwd.sub(n.scale(fwd.dot(n))).unit()
+            if flat.len() < 0.5 { flat = v3(n.y, 0.0 - n.x, 0.1).unit() }
+            let quick = if mode == 5 { 0.25 } else { 2.2 }
+            let f = if spd > 0.0005 && far > 0.05 { flat.add(slide.unit().scale(quick * dt)).unit() } else { flat }
+            p = p.add(f.scale(spd * dt))
+            let q = snap(w, hmap, surf, p)
+            let climb = (0.02 + spd * 1.6 + 0.5) * dt
+            p = v3(q.x, p.y + (q.y - p.y).clamp(0.0 - climb * 3.0, climb), q.z)
+            turn_to(mut fish, b, f)
+            let r = if mode == 5 { 0.8 } else { 5.0 }
+            up = v3(ease(up.x, n.x, r, dt), ease(up.y, n.y, r, dt), ease(up.z, n.z, r, dt))
+            fish[b + F_PHASE] = (fish[b + F_PHASE] + std.f64.TAU * (0.35 + spd * 4.0 / (len + 0.05)) * dt).rem_euclid(std.f64.TAU * 64.0)
+            fish[b + F_AMP] = ease(fish[b + F_AMP], (spd / (pace + 0.001)).min(1.0), 4.0, dt)
+            fish[b + F_STATE] = if asleep { ST_REST.to_f64() } else if foraging { ST_FEED.to_f64() } else { ST_GRAZE.to_f64() }
+        }
+    }
+    put_pos(mut fish, b, p)
+    fish[b + F_UX] = up.x
+    fish[b + F_UY] = up.y
+    fish[b + F_UZ] = up.z
+    fish[b + F_FIN] = ease(fish[b + F_FIN], 0.4 + 0.5 * fish[b + F_AMP], 3.0, dt)
+}
+
+priv fn set_goal_here(mut fish: [f64], b: u64, p: V3) {
+    fish[b + F_GX] = p.x
+    fish[b + F_GY] = p.y
+    fish[b + F_GZ] = p.z
+}
+
+/// Leaves the current surface to swim to `goal` on surface `on`.
+priv fn launch(mut fish: [f64], b: u64, on: u64, goal: V3) {
+    fish[b + F_SURF] = SF_NONE.to_f64()
+    fish[b + F_HX] = on.to_f64()
+    fish[b + F_TIMER] = 0.0
+    set_goal_here(mut fish, b, goal)
+}

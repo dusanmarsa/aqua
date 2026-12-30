@@ -1,0 +1,463 @@
+/// Field offsets for the flat `f64` tables shared with the browser. `scripts/build-sim.mjs` reads this
+/// file to generate `src/sim/layout.ts`, so the two sides cannot drift.
+namespace aqua
+
+// World
+/// Net water volume at full level (L).
+pub const W_VOL: u64 = 0
+/// Water temperature (C).
+pub const W_TEMP: u64 = 1
+/// Thermostat target (C).
+pub const W_TSET: u64 = 2
+/// Room temperature (C).
+pub const W_TROOM: u64 = 3
+/// Total ammonia nitrogen (mg N/L).
+pub const W_TAN: u64 = 4
+/// Nitrite (mg N/L).
+pub const W_NO2: u64 = 5
+/// Nitrate (mg N/L).
+pub const W_NO3: u64 = 6
+/// Phosphate (mg P/L).
+pub const W_PO4: u64 = 7
+/// Trace nutrients, as iron equivalent (mg/L).
+pub const W_FE: u64 = 8
+/// Dissolved oxygen (mg/L).
+pub const W_O2: u64 = 9
+/// Dissolved carbon dioxide (mg/L).
+pub const W_CO2: u64 = 10
+/// Carbonate hardness (dKH).
+pub const W_KH: u64 = 11
+/// General hardness (dGH).
+pub const W_GH: u64 = 12
+/// Derived from KH and CO2.
+pub const W_PH: u64 = 13
+/// Derived toxic un-ionised ammonia (mg N/L).
+pub const W_NH3: u64 = 14
+/// Derived oxygen saturation at this temperature (mg/L).
+pub const W_O2SAT: u64 = 15
+/// Lamp intensity setting (0..1).
+pub const W_LIGHT: u64 = 16
+/// Lamp output right now (0..1).
+pub const W_LIGHTNOW: u64 = 17
+/// Hour of the day (0..24).
+pub const W_HOUR: u64 = 18
+/// Hours since the tank was set up.
+pub const W_AGE: u64 = 19
+/// Hour the lamp starts.
+pub const W_DAWN: u64 = 20
+/// Hour the lamp ends.
+pub const W_DUSK: u64 = 21
+/// 1 when the lamp follows the photoperiod.
+pub const W_AUTOLIGHT: u64 = 22
+/// Filter flow setting (0..1).
+pub const W_FILTER: u64 = 23
+/// Filter clogging (0..1).
+pub const W_CLOG: u64 = 24
+/// Air stone running (0/1).
+pub const W_AIR: u64 = 25
+/// Carbon dioxide dosing setting (0..1).
+pub const W_CO2INJ: u64 = 26
+/// Ammonia oxidiser capacity (mg N/h).
+pub const W_AOB: u64 = 27
+/// Nitrite oxidiser capacity (mg N/h).
+pub const W_NOB: u64 = 28
+/// Decomposing organic nitrogen (mg N).
+pub const W_DETRITUS: u64 = 29
+/// Cloudiness (0..1).
+pub const W_TURB: u64 = 30
+/// Tannin tint (0..1).
+pub const W_TANNIN: u64 = 31
+/// Algae film on the glass (0..1).
+pub const W_ALGGLASS: u64 = 32
+/// Algae on rocks and wood (0..1).
+pub const W_ALGSURF: u64 = 33
+/// Share of the surface covered by floating plants (0..1).
+pub const W_COVER: u64 = 34
+/// Dry plant mass (g).
+pub const W_PLANTMASS: u64 = 35
+/// Net oxygen from plants (mg/h).
+pub const W_PLANTO2: u64 = 36
+/// Water change: 0 idle, 1 draining, 2 filling.
+pub const W_WCPHASE: u64 = 37
+/// Water change: fraction to replace.
+pub const W_WCFRAC: u64 = 38
+/// Water level relative to full (0..1).
+pub const W_LEVEL: u64 = 39
+/// New water temperature.
+pub const W_WCTEMP: u64 = 40
+/// New water KH.
+pub const W_WCKH: u64 = 41
+/// New water GH.
+pub const W_WCGH: u64 = 42
+/// New water nitrate.
+pub const W_WCNO3: u64 = 43
+/// Half width (dm).
+pub const W_TX: u64 = 44
+/// Water height at full level (dm).
+pub const W_TY: u64 = 45
+/// Half depth (dm).
+pub const W_TZ: u64 = 46
+/// Distance grid cells x.
+pub const W_GNX: u64 = 47
+/// Distance grid cells y.
+pub const W_GNY: u64 = 48
+/// Distance grid cells z.
+pub const W_GNZ: u64 = 49
+/// Distance grid cell size (dm).
+pub const W_GCELL: u64 = 50
+/// Height map cells x.
+pub const W_HNX: u64 = 51
+/// Height map cells z.
+pub const W_HNZ: u64 = 52
+/// Number of hiding spots.
+pub const W_NHIDE: u64 = 53
+/// X of the filter outlet.
+pub const W_FLOWX: u64 = 54
+/// Random state.
+pub const W_RNG: u64 = 55
+/// Seconds of motion simulated.
+pub const W_TIME: u64 = 56
+/// Next organism id.
+pub const W_NEXTID: u64 = 57
+/// Number of queued events.
+pub const W_EVN: u64 = 58
+/// Seconds of recent disturbance (glass tap, hand in tank).
+pub const W_DISTURB: u64 = 59
+/// 1 when the automatic feeder is on.
+pub const W_AUTOFEED: u64 = 60
+/// Portions the feeder wants dropped now.
+pub const W_FEEDDUE: u64 = 61
+/// Derived stocking load (g fish per 100 L).
+pub const W_CROWD: u64 = 62
+/// Derived living fish.
+pub const W_NFISH: u64 = 63
+/// Derived living invertebrates.
+pub const W_NINV: u64 = 64
+/// 1 when the substrate buffers pH and feeds roots.
+pub const W_SOIL: u64 = 65
+/// Nutrient charge left in the soil (0..1).
+pub const W_SOILN: u64 = 66
+/// Amount of tannin leaching wood.
+pub const W_WOOD: u64 = 67
+/// Air stone x.
+pub const W_AIRX: u64 = 68
+/// Air stone z.
+pub const W_AIRZ: u64 = 69
+/// Hour stamp of the last automatic meal.
+pub const W_LASTFEED: u64 = 70
+/// Values per record.
+pub const W_STRIDE: u64 = 96
+
+// Organisms
+/// 0 empty, 1 alive, 2 dead body.
+pub const F_ALIVE: u64 = 0
+/// Persistent identity.
+pub const F_ID: u64 = 1
+/// Species index.
+pub const F_SP: u64 = 2
+/// Position.
+pub const F_X: u64 = 3
+/// Position.
+pub const F_Y: u64 = 4
+/// Position.
+pub const F_Z: u64 = 5
+/// Velocity.
+pub const F_VX: u64 = 6
+/// Velocity.
+pub const F_VY: u64 = 7
+/// Velocity.
+pub const F_VZ: u64 = 8
+/// Heading.
+pub const F_YAW: u64 = 9
+/// Nose up or down.
+pub const F_PITCH: u64 = 10
+/// Up vector.
+pub const F_UX: u64 = 11
+/// Up vector.
+pub const F_UY: u64 = 12
+/// Up vector.
+pub const F_UZ: u64 = 13
+/// Tail beat phase.
+pub const F_PHASE: u64 = 14
+/// Tail beat amplitude (0..1).
+pub const F_AMP: u64 = 15
+/// Body curvature from turning.
+pub const F_BEND: u64 = 16
+/// Fin spread (0..1).
+pub const F_FIN: u64 = 17
+/// Behaviour, see ST_*.
+pub const F_STATE: u64 = 18
+/// Seconds until the next decision.
+pub const F_TIMER: u64 = 19
+/// Goal.
+pub const F_GX: u64 = 20
+/// Goal.
+pub const F_GY: u64 = 21
+/// Goal.
+pub const F_GZ: u64 = 22
+/// 0 full, 1 starving.
+pub const F_HUNGER: u64 = 23
+/// 0..1.
+pub const F_HEALTH: u64 = 24
+/// 0..1.
+pub const F_STRESS: u64 = 25
+/// Days.
+pub const F_AGE: u64 = 26
+/// Length relative to an adult.
+pub const F_SIZE: u64 = 27
+/// 0 female, 1 male.
+pub const F_SEX: u64 = 28
+/// Personality 0..1.
+pub const F_BOLD: u64 = 29
+/// Personality 0..1.
+pub const F_ACTIVE: u64 = 30
+/// Personality 0..1.
+pub const F_SOCIAL: u64 = 31
+/// Home or territory centre.
+pub const F_HX: u64 = 32
+/// Home or territory centre.
+pub const F_HY: u64 = 33
+/// Home or territory centre.
+pub const F_HZ: u64 = 34
+/// Per animal random 0..1.
+pub const F_SEED: u64 = 35
+/// Surface a crawler sits on, see SF_*.
+pub const F_SURF: u64 = 36
+/// Organism or food slot being pursued.
+pub const F_TARGET: u64 = 37
+/// Illness severity 0..1.
+pub const F_ILL: u64 = 38
+/// Nitrogen still to be excreted (mg).
+pub const F_GUT: u64 = 39
+/// Days of gestation, or 0.
+pub const F_BROOD: u64 = 40
+/// Seconds until it may chase or hunt again.
+pub const F_COOL: u64 = 41
+/// Hours since death.
+pub const F_DEADT: u64 = 42
+/// Largest current stressor, see CA_*.
+pub const F_CAUSE: u64 = 43
+/// Smoothed forward speed.
+pub const F_SPD: u64 = 44
+/// Seconds of recent harassment.
+pub const F_CHASED: u64 = 45
+/// Conspecifics in the tank.
+pub const F_MATES: u64 = 46
+/// Seconds left of a mouth movement.
+pub const F_BITE: u64 = 47
+/// Smoothed steering.
+pub const F_SX: u64 = 48
+/// Smoothed steering.
+pub const F_SY: u64 = 49
+/// Smoothed steering.
+pub const F_SZ: u64 = 50
+/// Turning speed (rad/s).
+pub const F_SPIN: u64 = 51
+/// Curvature of the rear body, which follows the front through a turn.
+pub const F_TRAIL: u64 = 52
+/// Values per record.
+pub const F_STRIDE: u64 = 56
+
+// Species
+/// Adult length (dm).
+pub const SP_LEN: u64 = 0
+/// Adult mass (g).
+pub const SP_MASS: u64 = 1
+/// Cruising speed (dm/s).
+pub const SP_CRUISE: u64 = 2
+/// Top speed (dm/s).
+pub const SP_BURST: u64 = 3
+/// Turn rate (rad/s).
+pub const SP_TURN: u64 = 4
+/// 0 swimmer, 1 hoverer, 2 bottom dweller, 3 clinging grazer, 4 shrimp, 5 snail.
+pub const SP_MODE: u64 = 5
+/// Lower edge of the preferred band (0..1 of the column).
+pub const SP_YLO: u64 = 6
+/// Upper edge of the preferred band.
+pub const SP_YHI: u64 = 7
+/// Shoaling drive (0..1).
+pub const SP_SCHOOL: u64 = 8
+/// Preferred spacing (body lengths).
+pub const SP_SPACE: u64 = 9
+/// Smallest comfortable group.
+pub const SP_GROUP: u64 = 10
+/// Territory radius (dm), 0 when not territorial.
+pub const SP_TERR: u64 = 11
+/// Aggression (0..1).
+pub const SP_AGGR: u64 = 12
+/// Aggression towards its own males (0..1).
+pub const SP_RIVAL: u64 = 13
+/// 1 when active at night.
+pub const SP_NOCT: u64 = 14
+/// Temperature range.
+pub const SP_TLO: u64 = 15
+/// Temperature range.
+pub const SP_THI: u64 = 16
+/// PH range.
+pub const SP_PLO: u64 = 17
+/// PH range.
+pub const SP_PHI: u64 = 18
+/// Hardness range (dGH).
+pub const SP_GLO: u64 = 19
+/// Hardness range (dGH).
+pub const SP_GHI: u64 = 20
+/// Lowest comfortable oxygen (mg/L).
+pub const SP_O2LO: u64 = 21
+/// Sensitivity to nitrogen waste.
+pub const SP_SENS: u64 = 22
+/// Appetite for flakes.
+pub const SP_EFLAKE: u64 = 23
+/// Appetite for pellets.
+pub const SP_EPELLET: u64 = 24
+/// Appetite for wafers.
+pub const SP_EWAFER: u64 = 25
+/// Appetite for frozen food.
+pub const SP_EFROZEN: u64 = 26
+/// Appetite for live food.
+pub const SP_ELIVE: u64 = 27
+/// Appetite for algae.
+pub const SP_EALGAE: u64 = 28
+/// Longest prey it can swallow (dm).
+pub const SP_GAPE: u64 = 29
+/// Lifespan (days).
+pub const SP_LIFE: u64 = 30
+/// 0 none, 1 livebearer, 2 shrimp.
+pub const SP_BREED: u64 = 31
+/// 1 when it breathes air at the surface.
+pub const SP_AIRBR: u64 = 32
+/// How strongly it moves in bursts and glides.
+pub const SP_INTER: u64 = 33
+/// 1 fish, 0 invertebrate.
+pub const SP_FISH: u64 = 34
+/// Values per record.
+pub const SP_STRIDE: u64 = 40
+
+// Food
+/// 0 empty, 1 flake, 2 pellet, 3 wafer, 4 frozen, 5 live.
+pub const FD_KIND: u64 = 0
+/// Position.
+pub const FD_X: u64 = 1
+/// Position.
+pub const FD_Y: u64 = 2
+/// Position.
+pub const FD_Z: u64 = 3
+/// Velocity.
+pub const FD_VX: u64 = 4
+/// Velocity.
+pub const FD_VY: u64 = 5
+/// Velocity.
+pub const FD_VZ: u64 = 6
+/// Nitrogen left (mg).
+pub const FD_MASS: u64 = 7
+/// Nitrogen at the start (mg).
+pub const FD_MASS0: u64 = 8
+/// Seconds in the water.
+pub const FD_AGE: u64 = 9
+/// Seconds until a floating flake sinks.
+pub const FD_SOAK: u64 = 10
+/// Random 0..1.
+pub const FD_SEED: u64 = 11
+/// 1 when lying on the bottom.
+pub const FD_REST: u64 = 12
+/// Values per record.
+pub const FD_STRIDE: u64 = 16
+
+// Plants
+/// 0 empty, 1 growing.
+pub const P_ALIVE: u64 = 0
+/// Plant species index.
+pub const P_KIND: u64 = 1
+/// Position.
+pub const P_X: u64 = 2
+/// Position of the crown.
+pub const P_Y: u64 = 3
+/// Position.
+pub const P_Z: u64 = 4
+/// Size relative to a mature plant.
+pub const P_SIZE: u64 = 5
+/// 0..1.
+pub const P_HEALTH: u64 = 6
+/// Light received (0..1).
+pub const P_LIGHT: u64 = 7
+/// Limiting factor, 0 none 1 light 2 CO2 3 nitrogen 4 phosphate 5 trace.
+pub const P_LIMIT: u64 = 8
+/// Days.
+pub const P_AGE: u64 = 9
+/// Current relative growth per day.
+pub const P_RATE: u64 = 10
+/// Size chosen by the keeper.
+pub const P_SCALE: u64 = 11
+/// Values per record.
+pub const P_STRIDE: u64 = 16
+
+// Plant species
+/// Largest relative growth (per day).
+pub const PS_GROWTH: u64 = 0
+/// Dry mass when mature (g).
+pub const PS_MASS: u64 = 1
+/// Mature height (dm).
+pub const PS_HEIGHT: u64 = 2
+/// Mature radius (dm).
+pub const PS_RADIUS: u64 = 3
+/// Light half saturation (0..1).
+pub const PS_IK: u64 = 4
+/// CO2 half saturation (mg/L).
+pub const PS_KC: u64 = 5
+/// Share of nutrients taken from the substrate.
+pub const PS_ROOT: u64 = 6
+/// 1 when it floats.
+pub const PS_FLOAT: u64 = 7
+/// Values per record.
+pub const PS_STRIDE: u64 = 12
+
+// Behaviour states
+pub const ST_CRUISE: u64 = 0
+pub const ST_EXPLORE: u64 = 1
+pub const ST_FEED: u64 = 2
+pub const ST_HIDE: u64 = 3
+pub const ST_REST: u64 = 4
+pub const ST_CHASE: u64 = 5
+pub const ST_FLEE: u64 = 6
+pub const ST_GRAZE: u64 = 7
+pub const ST_HUNT: u64 = 8
+pub const ST_GULP: u64 = 9
+pub const ST_DEAD: u64 = 10
+
+// Surfaces a crawler can hold on to
+pub const SF_FLOOR: u64 = 0
+pub const SF_FRONT: u64 = 1
+pub const SF_BACK: u64 = 2
+pub const SF_LEFT: u64 = 3
+pub const SF_RIGHT: u64 = 4
+pub const SF_NONE: u64 = 5
+
+// Stress and death causes
+pub const CA_NONE: u64 = 0
+pub const CA_TEMP: u64 = 1
+pub const CA_PH: u64 = 2
+pub const CA_HARDNESS: u64 = 3
+pub const CA_AMMONIA: u64 = 4
+pub const CA_NITRITE: u64 = 5
+pub const CA_NITRATE: u64 = 6
+pub const CA_OXYGEN: u64 = 7
+pub const CA_ALONE: u64 = 8
+pub const CA_CROWDED: u64 = 9
+pub const CA_HARASSED: u64 = 10
+pub const CA_HUNGER: u64 = 11
+pub const CA_AGE: u64 = 12
+pub const CA_ILLNESS: u64 = 13
+pub const CA_PREDATION: u64 = 14
+
+// Events: kind, species, organism id, cause
+pub const EV_NONE: u64 = 0
+pub const EV_DEATH: u64 = 1
+pub const EV_BIRTH: u64 = 2
+pub const EV_EATEN: u64 = 3
+pub const EV_ILL: u64 = 4
+pub const EV_ATE: u64 = 5
+pub const EV_WATERDONE: u64 = 6
+
+/// Most events kept between two reads.
+pub const EV_MAX: u64 = 32
+/// Values per event.
+pub const EV_STRIDE: u64 = 4
