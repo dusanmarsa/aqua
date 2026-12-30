@@ -27,8 +27,9 @@ function geometry(buffer: ArrayBuffer, start: number, { full, ...parts }: Head):
 }
 
 /** Loads every built fish. One that fails is reported and drawn with its procedural model instead. */
-export async function loadFishAssets(): Promise<void> {
+export async function loadFishAssets(progress: (share: number) => void): Promise<void> {
   const loader = new THREE.TextureLoader(), ids = Object.keys(urls).filter((k) => k.endsWith('.bin')).map((k) => k.slice(k.lastIndexOf('/') + 1, -4));
+  let done = 0;
   await Promise.all(ids.map(async (id) => {
     const url = (file: string) => urls[`../assets/fish/${id}.${file}`];
     const map = async (file: string, color: boolean) => {
@@ -41,5 +42,6 @@ export async function loadFishAssets(): Promise<void> {
       const size = new DataView(buffer).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, size))) as { body: Head; fins: Head };
       ready.set(id, { body: geometry(buffer, 4 + size, head.body), fins: geometry(buffer, 4 + size, head.fins), skin, mask, detail, paint, rays });
     } catch (e) { console.error(`Could not load the ${id} model`, e); }
+    progress(++done / ids.length);
   }));
 }

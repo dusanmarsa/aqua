@@ -7,6 +7,7 @@ import { App } from './ui/app';
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const session = new Session();
 render(<App s={session} />, document.getElementById('app')!);
+document.getElementById('boot')?.remove();
 void session.boot(canvas);
 
 if (import.meta.env.DEV) {

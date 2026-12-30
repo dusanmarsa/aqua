@@ -6,11 +6,25 @@
     <meta name="theme-color" content="#071316" />
     <title>Aqua</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a2a30'/%3E%3Cpath d='M6 17c4-6 11-7 15-2l5-4v11l-5-4c-4 5-11 4-15-1z' fill='%2374d3cb'/%3E%3C/svg%3E" />
-    <style>html,body{margin:0;height:100%;background:#050c0e}</style>
+    <style>
+      html,body{margin:0;height:100%;background:#050c0e}
+      /* Shown until the scripts arrive. Matches the Cover component, which takes over. */
+      #boot{position:fixed;inset:0;z-index:1;display:grid;place-items:center;background:#071214;color:#e9f1ef;text-align:center;font:400 14px/1.42 'Hanken Grotesk Variable',system-ui,sans-serif}
+      #boot>div{display:grid;justify-items:center;gap:6px;padding:24px;max-width:460px;box-sizing:border-box}
+      #boot svg{width:76px;margin-bottom:10px}
+      #boot b{font-size:30px;font-weight:600;letter-spacing:-.02em}
+      #boot p{margin:0;color:#a3b6b4}
+      #boot i{width:200px;height:4px;margin:10px 0 6px;border-radius:2px;background:linear-gradient(#a5dccf,#a5dccf) 0/10% 100% no-repeat rgb(255 255 255/.14)}
+      #boot small{font-size:13px;visibility:hidden}
+    </style>
   </head>
   <body>
     <canvas id="view" aria-label="Aquarium"></canvas>
     <div id="app"></div>
+    <div id="boot" role="status"><div>
+      <svg viewBox="0 0 96 48" aria-hidden="true"><path fill="#a5dccf" d="M14 24c14-19 39-20 54-4l14-12v32L68 28C53 44 28 43 14 24z" /><circle cx="29" cy="21" r="2.4" fill="#071214" /></svg>
+      <b>Aqua</b><p>Loading</p><i></i><small aria-hidden="true">The first start takes longer while the graphics card prepares its shaders.</small>
+    </div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -8,6 +8,7 @@ import { SPECIES } from './data/species';
 import { judge, type TankFacts } from './data/compatibility';
 import { Aquarium, type FoodKind, type TankEvent } from './aquarium';
 import { RECIPES, TANK_SIZES, type Recipe, type SavedAquarium, type TankSize } from './presets';
+import { recommend } from './render/probe';
 import { Stage } from './render/stage';
 import { QUALITY, waterline, type Item, type QualityId } from './render/types';
 import { Tools } from './tools';
@@ -35,6 +36,8 @@ export function plural(name: string): string { const n = name.toLowerCase(); if 
 export class Session {
   stage!: Stage; tools!: Tools; aqua: Aquarium | null = null;
   readonly loading = signal<string | null>('Preparing the renderer');
+  /** How far loading has come, from 0 to 1, and how many milliseconds the bar takes to get there. */
+  readonly progress = signal({ at: 0.1, ms: 300 });
   readonly failed = signal<string | null>(null);
   readonly name = signal('');
   readonly panel = signal<PanelId | null>(null);
@@ -57,6 +60,8 @@ export class Session {
   readonly skipping = signal<number | null>(null);
   readonly slots = signal<SlotInfo[]>([]);
   readonly quality = signal<QualityId>(pref<QualityId>('quality', 'high'));
+  /** Whether the graphics check chose the quality, not the keeper. */
+  readonly autoQuality = signal(pref<string | null>('quality', null) === null);
   readonly depthBlur = signal(pref('blur', false));
   readonly substrate = signal('sand'); readonly backdrop = signal('mist');
   readonly newTank = signal(false);
@@ -69,9 +74,12 @@ export class Session {
   async boot(canvas: HTMLCanvasElement) {
     try {
       const q = new URLSearchParams(location.search);
-      [this.stage] = await Promise.all([Stage.create(canvas, q.has('webgl')), loadFishAssets()]);
-      // Software or fallback graphics start on a lighter setting unless the keeper chose one.
-      if (this.stage.backend === 'WebGL2' && pref<string | null>('quality', null) === null) this.quality.value = 'medium';
+      let checked = false, share = 0; const models = () => { if (checked) this.step('Loading the fish', 0.3 + share * 0.25); };
+      const assets = loadFishAssets((x) => { share = x; models(); });
+      this.stage = await Stage.create(canvas, q.has('webgl'));
+      // The keeper's own choice always wins over the check.
+      if (this.autoQuality.value) { this.step('Checking your graphics', 0.3, 600); this.quality.value = await recommend(this.stage.renderer); }
+      checked = true; models(); await assets; this.step('Setting up the aquarium', 0.65); await painted();
       this.stage.resize(window.innerWidth, window.innerHeight); this.stage.setDepthBlur(this.depthBlur.value ? 0.6 : 0);
       this.tools = new Tools(canvas, this.stage, () => this.aqua, {
         fish: (id) => this.selectFish(id), item: (id) => this.selectItem(id), placed: () => { this.placed.value++; }, full: () => this.toast('The tank has no room for more plants. Remove one first.', 'caution'),
@@ -86,7 +94,7 @@ export class Session {
       const recipe = RECIPES.find((r) => r.id === q.get('r')) ?? RECIPES[0];
       await this.open(saved ?? { recipe, size: TANK_SIZES.find((s) => s.id === recipe.size)!, name: recipe.name });
       this.last = performance.now(); this.stage.renderer.setAnimationLoop(this.loop);
-      await this.settled(); if (!q.has('still')) this.opening(); this.loading.value = null;
+      await this.settled(); if (!q.has('still')) this.opening(); this.loaded();
       void this.refreshSlots();
     } catch (e) { console.error(e); this.failed.value = e instanceof Error ? e.message : String(e); }
   }
@@ -107,9 +115,11 @@ export class Session {
     this.stage.reveal(() => { const s = a.slotOf(id); if (s < 0) return null; const v = a.pose ?? a.frame!.fish; return p.set(v[s + L.F_X], v[s + L.F_Y], v[s + L.F_Z]); }, end);
   }
 
+  private step(text: string, at: number, ms = 300) { batch(() => { this.loading.value = text; this.progress.value = { at, ms }; }); }
+  private loaded() { batch(() => { this.loading.value = null; this.progress.value = { at: 1, ms: 300 }; }); }
+
   /** Waits until the animals are in and the graphics card has compiled and drawn everything. */
   private async settled() {
-    this.loading.value = 'Filling the tank';
     const from = this.total, wait = () => new Promise((r) => setTimeout(r, 30)), t0 = performance.now();
     while (this.total < from + 6 && performance.now() - t0 < 60000) await wait();
     const dev = (this.stage.renderer.backend as unknown as { device?: { queue: { onSubmittedWorkDone(): Promise<void> } } }).device;
@@ -123,6 +133,8 @@ export class Session {
     try { next = 'recipe' in src ? await Aquarium.create(this.stage, src.recipe, src.size.dims, src.name, q) : await Aquarium.restore(this.stage, src, q); } catch (e) { this.aqua = old; throw e; }
     old?.dispose();
     next.onEvent = (e) => this.event(e); next.sim.onSkip = (d, t) => this.skipped(d, t); next.sim.onError = (m) => { console.error('simulation:', m); this.toast('The simulation hit an error. Reload to continue from the last save.', 'danger'); };
+    // The next frame compiles the shaders, which blocks and reports no progress, so the bar starts first and slows towards the end.
+    this.step('Filling the tank', 0.96, 12000); await painted();
     batch(() => { this.aqua = next; this.name.value = next.name; this.substrate.value = next.substrateKind; this.backdrop.value = next.backdrop; this.fish.value = null; this.item.value = null; this.placing.value = null; this.following.value = false; this.history.value = []; this.snap.value = null; });
     this.sampleAt = -1; this.stage.follow = null;
   }
@@ -232,7 +244,7 @@ export class Session {
   home() { this.setCinematic(false); this.follow(false); this.stage.home(); }
   observe(on: boolean) { if (on) { this.stopPlacing(); this.selectItem(null); this.panel.value = null; } this.observing.value = on; this.tools.enabled = !on; this.setCinematic(on); this.stage.setDepthBlur(on || this.depthBlur.value ? 0.6 : 0); if (on) void document.documentElement.requestFullscreen?.().catch(() => {}); else if (document.fullscreenElement) void document.exitFullscreen(); }
   fullscreen() { if (document.fullscreenElement) void document.exitFullscreen(); else void document.documentElement.requestFullscreen?.().catch(() => this.toast('Full screen is not available here.', 'caution')); }
-  setQuality(q: QualityId) { this.quality.value = q; setPref('quality', q); this.slow = 0; this.stage.adapt(false); this.aqua?.setQuality(QUALITY[q]); }
+  setQuality(q: QualityId) { this.quality.value = q; this.autoQuality.value = false; setPref('quality', q); this.slow = 0; this.stage.adapt(false); this.aqua?.setQuality(QUALITY[q]); }
   setDepthBlur(on: boolean) { this.depthBlur.value = on; setPref('blur', on); this.stage.setDepthBlur(on ? 0.6 : 0); }
 
   // ---- Saving -----------------------------------------------------------------------------
@@ -245,9 +257,12 @@ export class Session {
   async load(id: string) { try { const d = await loadSlot(id); if (!d) throw new Error('missing'); await this.switchTo(d); this.toast(`“${d.name}” loaded.`); } catch (e) { console.error(e); this.loading.value = null; this.toast('This aquarium could not be loaded.', 'danger'); } }
   async remove(id: string) { await deleteSlot(id); await this.refreshSlots(); }
   async create(recipe: Recipe, size: TankSize, name: string) { this.newTank.value = false; await this.switchTo({ recipe, size, name }); }
-  private async switchTo(src: Parameters<Session['open']>[0]) { this.loading.value = 'Setting up the aquarium'; this.panel.value = null; await new Promise((r) => setTimeout(r, 260)); await this.open(src); this.home(); this.stage.home(true); await this.settled(); this.loading.value = null; }
+  private async switchTo(src: Parameters<Session['open']>[0]) { this.step('Setting up the aquarium', 0, 0); this.panel.value = null; await painted(); this.step('Setting up the aquarium', 0.5); await new Promise((r) => setTimeout(r, 260)); await this.open(src); this.home(); this.stage.home(true); await this.settled(); this.loaded(); }
   setName(n: string) { const v = n.trim().slice(0, 40) || 'My aquarium'; this.name.value = v; if (this.aqua) this.aqua.name = v; }
 }
+
+/** Lets the browser draw the interface before heavy work blocks it. Hidden tabs draw nothing, so they do not wait. */
+const painted = () => new Promise<void>((r) => { if (document.hidden) r(); else { requestAnimationFrame(() => setTimeout(r)); setTimeout(r, 200); } });
 
 const NAMES: Record<string, string> = { dragon: 'Dragon stone', seiryu: 'Seiryu stone', lava: 'Lava rock', slate: 'Slate', river: 'River stones', cave: 'Rock cave', ceramic: 'Ceramic pipe', driftwood: 'Driftwood', spider: 'Spider wood', branch: 'Branch', roots: 'Root arch' };
 export const waterHeight = (a: Aquarium) => waterline(a.dims);

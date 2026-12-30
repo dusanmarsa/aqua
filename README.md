@@ -21,6 +21,10 @@ Every push to `main` builds the app and publishes it to GitHub Pages (`.github/w
 The first start on a computer can take up to about half a minute while the browser compiles the
 shaders. Later starts take a few seconds.
 
+The first start also times a short drawing test and picks Low, Medium or High graphics from it, the screen
+size and the device (`src/render/probe.ts`). The result is kept until the graphics card or screen changes. A quality chosen in the
+Aquarium panel always wins.
+
 WebGPU is used where the browser has it, otherwise WebGL2.
 
 ## Controls
